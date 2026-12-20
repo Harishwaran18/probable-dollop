@@ -1,1 +1,241 @@
-# probable-dollop
+<div align="center">
+
+# knee-mri
+
+**Multi-label knee MRI abnormality detection — an open-source, runnable prototype**
+
+[![CI](https://github.com/knee-mri/knee-mri/actions/workflows/ci.yml/badge.svg)](https://github.com/knee-mri/knee-mri/actions/workflows/ci.yml)
+[![License: Apache 2.0](https://img.shields.io/badge/license-Apache%202.0-blue.svg)](LICENSE)
+[![Python 3.10+](https://img.shields.io/badge/python-3.10%2B-blue.svg)](pyproject.toml)
+
+</div>
+
+> **This is a research prototype, not a medical device.** It is validated on
+> synthetic phantoms only. Do not use it for diagnosis.
+
+## Why this exists
+
+A single knee MRI can show a dozen different problems, and reading it is slow,
+expert-dependent work. A competition task ("detect a defined set of clinically
+important abnormalities on knee MRI examinations", twelve findings, a 77k USD
+prize pool) asks for models that act as decision support. The hard parts are
+rarely the network — they are the data plumbing, the label bookkeeping, the
+multi-sequence handling, the submission contract, and knowing whether a number
+is real.
+
+This repository is a complete, tested implementation of that whole pipeline. It
+runs end to end on a laptop CPU in minutes because it ships with a synthetic
+phantom generator, and it accepts real DICOM/NIfTI data through the same
+interface. Everything is Apache-2.0 and structured so other people can improve
+one piece at a time.
+
+## What works today
+
+| Capability | Status |
+| --- | --- |
+| DICOM tree → NIfTI conversion (series classification, slice ordering) | works, tested |
+| NIfTI / `.npy` study loading, missing-sequence handling | works, tested |
+| Percentile normalisation, resampling, slice sampling, `uint8` cache | works, tested |
+| Synthetic phantom generator (3 sequences, 12 findings, slice masks) | works, tested |
+| Attention-MIL multi-label model (~317k parameters), CPU training | works, tested |
+| Asymmetric loss + optional slice-level deep supervision | works, tested |
+| Per-finding ROC-AUC / AP / F1 with tuned thresholds | works, tested |
+| Long and wide submission writers + structural validator | works, tested |
+| Slice-attention strips and Grad-CAM explanations | works, tested |
+| FastAPI demo UI with study browser and file upload | works, tested |
+| 54 unit and integration tests, lint, CI, Dockerfile | works, tested |
+
+## Quickstart
+
+```bash
+python -m venv .venv && source .venv/bin/activate
+pip install torch torchvision --index-url https://download.pytorch.org/whl/cpu
+pip install -e ".[app]"
+
+# phantoms -> cache -> train -> metrics -> submission.csv   (~10 min on 4 CPU cores)
+python -m knee_mri demo --workdir artifacts/demo
+
+# interactive UI on http://localhost:12000
+python -m knee_mri serve --checkpoint artifacts/demo/runs/best.pt \
+    --cache artifacts/demo/data/cache --data artifacts/demo/data/synthetic
+```
+
+Want it faster? `python -m knee_mri demo --quick` finishes in about 30 seconds
+and still writes a valid `submission.csv`. It trains for four epochs, so its
+metrics are weak by design — use the full run for the numbers below.
+
+<p align="center">
+  <img src="docs/screenshot.png" alt="knee-mri demo UI" width="900">
+</p>
+
+## Pipeline
+
+```
+DICOM tree ──► convert ──┐
+                         ├──► studies/<id>/<sequence>.nii.gz ──► prepare ──► cache/*.npz
+synthetic phantoms ──────┘        + labels.csv + splits.csv                  │
+                                                                            ▼
+                              submission.csv ◄── predict ◄── train ◄── Dataset / attention-MIL
+                                    │                        │
+                                    └──► explain (attention, Grad-CAM) ◄── serve (FastAPI UI)
+```
+
+Each arrow is a CLI subcommand, a Python function and a test.
+
+## Results on synthetic phantoms
+
+Measured with `python -m knee_mri demo` (240 phantom studies, 168/36/36
+train/val/test split, 20 epochs, CPU only). **Synthetic data — these numbers
+validate the pipeline, not clinical performance.**
+
+| Finding | Test ROC-AUC | Test AP | Test F1 | Prevalence |
+| --- | ---: | ---: | ---: | ---: |
+| Joint effusion | 1.000 | 1.000 | 1.000 | 0.56 |
+| Bone marrow oedema | 1.000 | 1.000 | 1.000 | 0.42 |
+| MCL injury | 1.000 | 1.000 | 1.000 | 0.33 |
+| Fracture | 1.000 | 1.000 | 1.000 | 0.14 |
+| Baker's cyst | 1.000 | 1.000 | 1.000 | 0.19 |
+| Osteoarthritis | 0.972 | 0.978 | 0.941 | 0.47 |
+| Cartilage defect | 0.922 | 0.948 | 0.917 | 0.61 |
+| Medial meniscus tear | 0.872 | 0.760 | 0.750 | 0.33 |
+| Patellar tendinopathy | 0.808 | 0.234 | 0.400 | 0.08 |
+| Lateral meniscus tear | 0.800 | 0.803 | 0.824 | 0.28 |
+| ACL tear | 0.794 | 0.577 | 0.533 | 0.17 |
+| LCL injury | 0.629 | 0.376 | 0.500 | 0.22 |
+| **Macro average** | **0.900** | **0.806** | **0.822** | |
+
+Validation (36 studies): macro AUC 0.894, mAP 0.824, macro F1 0.817.
+
+Reading the table honestly: easy, high-contrast phantoms (fluid, marrow oedema,
+fracture) saturate at 1.000, while the hard ones are exactly the ones a
+radiologist also finds subtle — the LCL on the coronal plane (0.629) and ACL
+(0.794) are the weakest. A coarse linear probe on the same cache reaches ~0.95
+macro AUC, so the remaining gap is model capacity and training time, not data
+plumbing. Numbers are single-seed and come from a 36-study test split, so treat
+the third decimal as noise.
+
+## Using real data
+
+```bash
+# 1. convert a DICOM tree (e.g. the competition's train_series directory)
+python -m knee_mri convert --dicom-root /data/knee/train_series \
+    --out data/real --labels /data/knee/train.csv
+
+# 2. normalise + cache (choose your resolution; 128-224 px is typical)
+python -m knee_mri prepare --data data/real --cache data/real_cache \
+    --image-size 128 --slices 24
+
+# 3. train (edit configs/default.yaml or override on the command line)
+python -m knee_mri train --config configs/default.yaml \
+    --cache data/real_cache --out runs/real --epochs 30
+
+# 4. predict on unseen studies and write a submission
+python -m knee_mri predict --checkpoint runs/real/best.pt \
+    --input data/real_test --out submission.csv \
+    --thresholds runs/real/metrics_val.json --explain artifacts/explanations
+```
+
+The dataset contract (`studies/<id>/<sequence>.nii.gz`, `labels.csv`,
+`splits.csv`) is documented in [docs/DATA.md](docs/DATA.md). Anything that
+respects it works, whether it came from Kaggle, a hospital PACS export or your
+own preprocessing.
+
+## CLI
+
+| Command | What it does |
+| --- | --- |
+| `knee-mri synth` | generate phantom studies with labels, splits and slice masks |
+| `knee-mri convert` | DICOM tree → canonical NIfTI layout |
+| `knee-mri prepare` | normalise / resample / slice-sample into the `uint8` cache |
+| `knee-mri train` | fit the model, early stop on validation macro AUC |
+| `knee-mri evaluate` | per-finding metrics for a checkpoint and split |
+| `knee-mri predict` | score studies, write `submission.csv`, optional explanations |
+| `knee-mri demo` | the whole pipeline in one command |
+| `knee-mri serve` | FastAPI demo UI on port 12000 |
+| `knee-mri info` | summarise a dataset or cache |
+
+`knee-mri <command> --help` documents every flag.
+
+## How the model works
+
+A study is a bag of slices from three fluid-sensitive sequences. A shared 2-D
+CNN embeds every slice, a learned sequence embedding tells the model which plane
+it is looking at, and attention pooling turns the slices into a per-sequence
+study vector. Sequences are concatenated rather than averaged, so a finding
+visible on one plane is not diluted by the other two. A linear head outputs 12
+logits, trained with asymmetric loss (plus optional slice-level supervision when
+masks exist). Details, trade-offs and limitations: [docs/MODEL.md](docs/MODEL.md).
+
+Two things are deliberate:
+
+* **No horizontal flips by default.** A flip swaps medial and lateral, which
+  would silently corrupt MCL/LCL and medial/lateral meniscus labels.
+* **Attention over slices instead of a 3-D CNN.** It handles variable slice
+  counts and missing sequences, runs on a CPU, and hands you a slice-level
+  explanation for free.
+
+## Repository layout
+
+```
+src/knee_mri/
+  labels.py        findings + sequences (single source of truth)
+  io.py            DICOM / NIfTI readers, dataset layout, converter
+  preprocess.py    normalisation, resampling, cache builder
+  synthetic.py     phantom generator (demo + tests)
+  data.py          Dataset, augmentation, loaders
+  models.py        slice encoder + attention MIL
+  losses.py        asymmetric loss, weighted BCE
+  metrics.py       AUC / AP / F1, threshold tuning, text report
+  train.py         training loop, checkpoints, curves
+  infer.py         checkpoint loading, prediction on cache or raw studies
+  submission.py    submission writers + validator
+  explain.py       attention strips, Grad-CAM
+  app/             FastAPI server + single-page UI
+configs/           default and quick training configs
+tests/             54 tests, including an end-to-end pipeline test
+docs/              DATA.md, MODEL.md
+```
+
+## Reproduce the tests
+
+```bash
+pip install -e ".[dev,app]"
+make lint
+make test        # ~60 s on CPU, no network, no competition data
+```
+
+## Limitations, stated plainly
+
+* Metrics come from phantoms. They show the pipeline learns the injected
+  patterns; they say nothing about real knee MRI.
+* No 3-D context, no registration between sequences, one volume per sequence.
+* Thresholds are tuned on a single validation split and will be optimistic.
+* Attention and Grad-CAM are debugging aids, not lesion segmentation.
+* The model is small on purpose. Swapping in a pretrained backbone is the
+  obvious next step (see the roadmap in [docs/MODEL.md](docs/MODEL.md)).
+
+## Good first issues
+
+- Add a pretrained 2-D backbone behind `model.backbone` and compare it on the
+  phantom benchmark.
+- Multi-seed ensembling and intensity-jitter test-time augmentation.
+- Cross-validation with out-of-fold threshold selection.
+- A `knee-mri audit` command that flags studies with missing sequences, tiny
+  slice counts or extreme intensity ranges before training.
+- DICOM series classification for scanner-specific descriptions (see
+  `tests/test_dicom.py` for the fixture pattern).
+
+## Contributing
+
+See [CONTRIBUTING.md](CONTRIBUTING.md). No patient data, no competition data and
+no credentials in the repository — the phantom generator exists so that is never
+necessary.
+
+## License and citation
+
+Apache-2.0. If you use this in academic work, cite it via
+[CITATION.cff](CITATION.cff).
+
+Acknowledgement: the finding set and evaluation style follow the RSNA-style
+knee MRI abnormality detection task. This project is not affiliated with RSNA,
+Kaggle or the competition organisers.
