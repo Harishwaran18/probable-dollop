@@ -4,7 +4,7 @@
 
 **Multi-label knee MRI abnormality detection — an open-source, runnable prototype**
 
-[![CI](https://github.com/knee-mri/knee-mri/actions/workflows/ci.yml/badge.svg)](https://github.com/knee-mri/knee-mri/actions/workflows/ci.yml)
+[![CI](https://github.com/Harishwaran18/probable-dollop/actions/workflows/ci.yml/badge.svg)](https://github.com/Harishwaran18/probable-dollop/actions/workflows/ci.yml)
 [![License: Apache 2.0](https://img.shields.io/badge/license-Apache%202.0-blue.svg)](LICENSE)
 [![Python 3.10+](https://img.shields.io/badge/python-3.10%2B-blue.svg)](pyproject.toml)
 

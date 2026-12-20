@@ -3,7 +3,7 @@ title: knee-mri
 message: If you use this prototype in academic work, please cite it as below.
 type: software
 license: Apache-2.0
-repository-code: https://github.com/knee-mri/knee-mri
+repository-code: https://github.com/Harishwaran18/probable-dollop
 abstract: >-
   An open-source, runnable prototype for multi-label knee MRI abnormality
   detection: DICOM/NIfTI ingestion, attention-MIL classifier, validation
