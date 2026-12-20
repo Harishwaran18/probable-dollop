@@ -125,6 +125,14 @@ cache, CPU only, three folds, sixteen epochs, two TTA views:
 | demo recipe (photometric aug only) | 0.804 / 0.789 / 0.811 | **0.778** | 0.645 | 0.637 |
 | + affine, slice and sequence dropout | 0.678 / 0.691 / 0.698 / 0.733 | 0.657 | 0.551 | 0.473 |
 
+Per finding, the out-of-fold spread is wide: fracture 1.000, joint effusion
+0.999, bone marrow oedema 0.981 and osteoarthritis 0.940 are essentially solved,
+cartilage defects reach 0.820, ACL 0.722, the menisci 0.65-0.66, and the LCL
+(0.502) and patellar tendinopathy (0.580) stay near chance at this budget. Those
+last two are the findings whose phantom signature is a single low-contrast
+ellipse on one plane — more epochs and a pretrained backbone are the fix, not a
+different loss.
+
 Two things worth reading from that table. The pooled OOF AUC sits below the
 per-fold AUCs because each fold's probabilities are calibrated slightly
 differently; averaging the fold AUCs would be the optimistic number, and the

@@ -16,7 +16,7 @@ pip install torch torchvision --index-url https://download.pytorch.org/whl/cpu
 pip install -e ".[dev,app]"
 
 make lint                 # ruff check .
-make test                 # pytest, ~20 s CPU, 68 tests
+make test                 # pytest, ~20 s CPU, 70 tests
 python -m knee_mri demo --quick --studies 48 --epochs 2   # ~40 s smoke run
 python -m knee_mri demo --workdir artifacts/demo           # full run, ~10 min CPU
 python -m knee_mri cv --config configs/quick.yaml --cache artifacts/demo/data/cache \
