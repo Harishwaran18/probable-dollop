@@ -32,7 +32,14 @@ chmod 600 ~/.kaggle/kaggle.json
 
 ## 2. Download
 
-Use the slug from the competition URL, `https://www.kaggle.com/competitions/<slug>`:
+Use the slug from the competition URL, `https://www.kaggle.com/competitions/<slug>`.
+If you do not have it to hand, ask the API once you are authenticated:
+
+```bash
+kaggle competitions list -s "knee mri"
+```
+
+Then download and unpack:
 
 ```bash
 export COMP=<slug>

@@ -114,6 +114,27 @@ macro AUC, so the remaining gap is model capacity and training time, not data
 plumbing. Numbers are single-seed and come from a 36-study test split, so treat
 the third decimal as noise.
 
+### Cross-validation
+
+`knee-mri cv` trains one model per fold and scores every study out-of-fold, so
+the number below is not the result of a lucky 36-study split. Same phantom
+cache, CPU only, three folds, sixteen epochs, two TTA views:
+
+| Recipe | Fold AUCs | OOF macro AUC | OOF macro F1 | OOF mAP |
+| --- | --- | ---: | ---: | ---: |
+| demo recipe (photometric aug only) | 0.804 / 0.789 / 0.811 | **0.778** | 0.645 | 0.637 |
+| + affine, slice and sequence dropout | 0.678 / 0.691 / 0.698 / 0.733 | 0.657 | 0.551 | 0.473 |
+
+Two things worth reading from that table. The pooled OOF AUC sits below the
+per-fold AUCs because each fold's probabilities are calibrated slightly
+differently; averaging the fold AUCs would be the optimistic number, and the
+pooled one is what a submission actually gets scored on. And the heavier
+augmentation *lowers* phantom accuracy: phantoms encode their findings at fixed
+positions and planes, so rotating, shifting and deleting a sequence destroys the
+cue. On real MRI the opposite is true — that augmentation is the standard
+defence against memorising scanner and positioning artefacts — which is why
+`configs/gpu.yaml` turns it on and the phantom config leaves it off.
+
 ## Using real data
 
 The full walkthrough - Kaggle credentials, download, conversion, cross-validated
@@ -217,17 +238,18 @@ make test        # ~60 s on CPU, no network, no competition data
 * Metrics come from phantoms. They show the pipeline learns the injected
   patterns; they say nothing about real knee MRI.
 * No 3-D context, no registration between sequences, one volume per sequence.
-* Thresholds are tuned on a single validation split and will be optimistic.
+* `train` tunes thresholds on a single validation split, which is optimistic.
+  `cv` tunes them out-of-fold; use it for anything you intend to report.
 * Attention and Grad-CAM are debugging aids, not lesion segmentation.
-* The model is small on purpose. Swapping in a pretrained backbone is the
-  obvious next step (see the roadmap in [docs/MODEL.md](docs/MODEL.md)).
+* The demo model is small on purpose. Pretrained backbones are wired up
+  (`model.backbone`), but no configuration of this repo has been trained on
+  real studies yet.
 
 ## Good first issues
 
-- Add a pretrained 2-D backbone behind `model.backbone` and compare it on the
-  phantom benchmark.
-- Multi-seed ensembling and intensity-jitter test-time augmentation.
-- Cross-validation with out-of-fold threshold selection.
+- Compare every pretrained backbone on a real dataset and publish the table.
+- Multi-seed ensembling on top of the fold ensemble, plus geometric TTA.
+- A 3-D encoder over the attention-pooled slice features.
 - A `knee-mri audit` command that flags studies with missing sequences, tiny
   slice counts or extreme intensity ranges before training.
 - DICOM series classification for scanner-specific descriptions (see

@@ -126,7 +126,8 @@ map that looks plausible is not evidence of correctness.
   merged.
 * No registration: sequences are resampled independently, so anatomy is not
   spatially aligned across planes.
-* Thresholds are tuned on a single validation split and will be optimistic.
+* `train` tunes thresholds on a single validation split, which is optimistic;
+  `cv` tunes them out-of-fold.
 
 ## Natural next steps
 
