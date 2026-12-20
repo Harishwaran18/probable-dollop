@@ -116,29 +116,36 @@ the third decimal as noise.
 
 ## Using real data
 
+The full walkthrough - Kaggle credentials, download, conversion, cross-validated
+training and submission - is in [docs/REAL_DATA.md](docs/REAL_DATA.md). The
+short version:
+
 ```bash
-# 1. convert a DICOM tree (e.g. the competition's train_series directory)
-python -m knee_mri convert --dicom-root /data/knee/train_series \
-    --out data/real --labels /data/knee/train.csv
+# 1. download + convert + cache in one go (needs ~/.kaggle/kaggle.json)
+scripts/kaggle_prepare.sh <competition-slug> data/kaggle
 
-# 2. normalise + cache (choose your resolution; 128-224 px is typical)
-python -m knee_mri prepare --data data/real --cache data/real_cache \
-    --image-size 128 --slices 24
+# 2. 5-fold training with a pretrained backbone, OOF thresholds, ensemble submission
+python -m knee_mri cv --config configs/gpu.yaml \
+    --cache data/kaggle/cache --folds 5 --out runs/cv_real
 
-# 3. train (edit configs/default.yaml or override on the command line)
-python -m knee_mri train --config configs/default.yaml \
-    --cache data/real_cache --out runs/real --epochs 30
-
-# 4. predict on unseen studies and write a submission
-python -m knee_mri predict --checkpoint runs/real/best.pt \
+# 3. score new studies with the tuned thresholds
+python -m knee_mri predict --checkpoint runs/cv_real/fold0/best.pt \
     --input data/real_test --out submission.csv \
-    --thresholds runs/real/metrics_val.json --explain artifacts/explanations
+    --thresholds runs/cv_real/thresholds.json --explain artifacts/explanations
 ```
+
+`configs/gpu.yaml` uses `efficientnet_b0` with ImageNet weights, mixed
+precision, gradient accumulation and affine/masking augmentation. Any of
+`scratch`, `resnet18`, `resnet34`, `resnet50`, `efficientnet_b0`,
+`convnext_tiny` or `densenet121` works: `--backbone resnet50 --pretrained`.
 
 The dataset contract (`studies/<id>/<sequence>.nii.gz`, `labels.csv`,
 `splits.csv`) is documented in [docs/DATA.md](docs/DATA.md). Anything that
 respects it works, whether it came from Kaggle, a hospital PACS export or your
 own preprocessing.
+
+A [Kaggle notebook](notebooks/kaggle_train.ipynb) runs the same pipeline on a
+free GPU if you would rather not provision a machine.
 
 ## CLI
 
@@ -147,7 +154,8 @@ own preprocessing.
 | `knee-mri synth` | generate phantom studies with labels, splits and slice masks |
 | `knee-mri convert` | DICOM tree → canonical NIfTI layout |
 | `knee-mri prepare` | normalise / resample / slice-sample into the `uint8` cache |
-| `knee-mri train` | fit the model, early stop on validation macro AUC |
+| `knee-mri train` | fit one model, early stop on validation macro AUC |
+| `knee-mri cv` | k-fold training, out-of-fold thresholds, ensembled submission |
 | `knee-mri evaluate` | per-finding metrics for a checkpoint and split |
 | `knee-mri predict` | score studies, write `submission.csv`, optional explanations |
 | `knee-mri demo` | the whole pipeline in one command |

@@ -53,11 +53,51 @@ When the dataset provides per-slice masks (the synthetic generator does), an
 auxiliary slice-level loss with weight `aux_slice_weight` is added. It is
 skipped automatically for data without masks.
 
+## Backbones
+
+The slice encoder is swappable. `model.backbone: scratch` is the small
+convolutional network used for the phantom demo; any of `resnet18`,
+`resnet34`, `resnet50`, `efficientnet_b0`, `convnext_tiny` or `densenet121`
+drops in a torchvision model with optional ImageNet weights.
+
+Two details matter:
+
+* the first convolution is rebuilt for one input channel using the **mean** of
+  the pretrained RGB kernels, so pretrained features transfer without
+  rescaling activations,
+* the classifier head is replaced by an identity, and the encoder returns
+  pooled features; the MIL head above is unchanged, so attention and Grad-CAM
+  keep working.
+
+`model.freeze_epochs: 1` keeps the encoder frozen for the first epoch while the
+fresh study head settles, then unfreezes it. Freezing also puts the encoder in
+eval mode, so BatchNorm statistics do not drift on small batches.
+
 ## Training
 
 AdamW, cosine schedule with one warmup epoch, gradient clipping at 5, early
 stopping on validation macro AUC, best checkpoint kept. Everything is controlled
 from `configs/*.yaml`.
+
+On GPU, `train.amp` enables mixed precision and `train.accum_steps` raises the
+effective batch size without raising memory. Both are no-ops on CPU, so one
+config runs anywhere.
+
+### Augmentation
+
+Geometric (`rotation`, `scale`, `translate`) is applied once per study so all
+slices share a transform, which keeps the stack coherent. `slice_dropout` zeroes
+a contiguous band and `seq_dropout` removes an entire sequence *and* its mask
+bit, which teaches the model to answer from two planes when the third is
+missing. Masking runs last, so a dropped region is exactly zero rather than
+zero plus noise.
+
+### Cross-validation
+
+`knee_mri cv` trains one model per fold, scores every study out-of-fold, tunes
+per-label thresholds on those predictions, and averages the fold models over the
+test split. That is the recommended path for real data: thresholds tuned on the
+same split used for early stopping are optimistic by construction.
 
 ## Metrics
 
@@ -90,10 +130,10 @@ map that looks plausible is not evidence of correctness.
 
 ## Natural next steps
 
-1. Swap the slice encoder for a pretrained 2-D backbone (ImageNet or a
-   radiology foundation model) and keep the MIL head.
-2. Add a light 3-D encoder over the attention-pooled slice features.
-3. Multi-seed ensembling plus test-time augmentation with intensity jitter.
-4. Label correlation modelling (e.g. a small conditional head); ACL tears and
+1. Add a light 3-D encoder over the attention-pooled slice features.
+2. Multi-seed ensembling on top of the fold ensemble, plus geometric TTA.
+3. Label correlation modelling (e.g. a small conditional head); ACL tears and
    effusions co-occur in the phantom generator for exactly this reason.
-5. Cross-validation with out-of-fold threshold selection.
+4. Series-level metadata branch (plane, sequence parameters, scanner) fused with
+   the image features.
+5. A radiology foundation model as the slice encoder, keeping the MIL head.

@@ -43,15 +43,17 @@ def _move(batch: dict, device: torch.device) -> dict:
 
 
 @torch.no_grad()
-def predict_loader(model: nn.Module, loader, device: torch.device, criterion=None):
+def predict_loader(model: nn.Module, loader, device: torch.device, criterion=None, amp: bool = False):
     """Collect probabilities, labels and attention weights for a whole loader."""
     model.eval()
     probabilities, labels, attention, study_ids = [], [], [], []
     total_loss, batches = 0.0, 0
+    use_amp = amp and device.type == "cuda"
     for batch in loader:
         batch = _move(batch, device)
-        outputs = model(batch["image"], batch["seq_mask"])
-        probabilities.append(torch.sigmoid(outputs["logits"]).cpu().numpy())
+        with torch.autocast(device_type=device.type, enabled=use_amp):
+            outputs = model(batch["image"], batch["seq_mask"])
+        probabilities.append(torch.sigmoid(outputs["logits"].float()).cpu().numpy())
         labels.append(batch["labels"].cpu().numpy())
         attention.append(outputs["attention"].cpu().numpy())
         study_ids.extend(list(batch["study_id"]))
@@ -68,21 +70,34 @@ def predict_loader(model: nn.Module, loader, device: torch.device, criterion=Non
     }
 
 
-def train(config: Config) -> dict[str, object]:
-    """Train a model and return the final metrics plus artefact paths."""
+def train(
+    config: Config,
+    train_index=None,
+    val_index=None,
+    index=None,
+    report_splits: tuple[str, ...] = ("train", "val", "test"),
+) -> dict[str, object]:
+    """Train a model and return the final metrics plus artefact paths.
+
+    ``train_index`` / ``val_index`` let a caller (cross-validation) supply its
+    own folds; when omitted the ``train`` and ``val`` splits of the cache are
+    used.
+    """
     set_seed(config.seed)
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     out_dir = ensure_dir(config.train.out_dir)
 
-    index = load_cache_index(config.data.cache_dir)
-    train_index = split_index(index, "train")
-    try:
-        val_index = split_index(index, "val")
-    except ValueError:
-        LOGGER.warning("no 'val' split found - holding out 20%% of train")
-        shuffled = train_index.sample(frac=1.0, random_state=config.seed)
-        cut = max(1, int(0.8 * len(shuffled)))
-        train_index, val_index = shuffled.iloc[:cut], shuffled.iloc[cut:]
+    if index is None:
+        index = load_cache_index(config.data.cache_dir)
+    if train_index is None or val_index is None:
+        train_index = split_index(index, "train")
+        try:
+            val_index = split_index(index, "val")
+        except ValueError:
+            LOGGER.warning("no 'val' split found - holding out 20%% of train")
+            shuffled = train_index.sample(frac=1.0, random_state=config.seed)
+            cut = max(1, int(0.8 * len(shuffled)))
+            train_index, val_index = shuffled.iloc[:cut], shuffled.iloc[cut:]
 
     LOGGER.info(
         "train=%d val=%d | labels=%d | device=%s",
@@ -95,10 +110,15 @@ def train(config: Config) -> dict[str, object]:
     train_dataset = KneeStudyDataset(
         config.data.cache_dir,
         train_index,
-        train=True,
+        train=config.data.augment,
         intensity_jitter=config.data.intensity_jitter,
         noise_sigma=config.data.noise_sigma,
         hflip=config.data.hflip,
+        rotation=config.data.rotation,
+        scale=config.data.scale,
+        translate=config.data.translate,
+        slice_dropout=config.data.slice_dropout,
+        seq_dropout=config.data.seq_dropout,
         seed=config.seed,
     )
     val_dataset = KneeStudyDataset(config.data.cache_dir, val_index, train=False)
@@ -113,8 +133,17 @@ def train(config: Config) -> dict[str, object]:
         width=config.model.width,
         dropout=config.model.dropout,
         sequence_embedding=config.model.sequence_embedding,
+        backbone=config.model.backbone,
+        pretrained=config.model.pretrained,
     ).to(device)
-    LOGGER.info("model parameters: %s", f"{count_parameters(model):,}")
+    LOGGER.info(
+        "model parameters: %s | backbone: %s | device: %s",
+        f"{count_parameters(model):,}",
+        config.model.backbone,
+        device,
+    )
+    if config.model.freeze_epochs > 0:
+        model.set_encoder_trainable(False)
 
     pos_weight = None
     if config.train.pos_weight:
@@ -133,6 +162,9 @@ def train(config: Config) -> dict[str, object]:
     scheduler = torch.optim.lr_scheduler.LambdaLR(
         optimizer, _lr_lambda(config.train.warmup_epochs, config.train.epochs)
     )
+    use_amp = config.train.amp and device.type == "cuda"
+    scaler = torch.amp.GradScaler("cuda", enabled=use_amp)
+    accum_steps = max(1, int(config.train.accum_steps))
 
     history: list[dict[str, float]] = []
     best_auc, best_epoch, stale = -1.0, -1, 0
@@ -141,24 +173,31 @@ def train(config: Config) -> dict[str, object]:
     for epoch in range(1, config.train.epochs + 1):
         started = time.time()
         model.train()
+        if config.model.freeze_epochs > 0:
+            model.set_encoder_trainable(epoch > config.model.freeze_epochs)
+        optimizer.zero_grad(set_to_none=True)
         running, batches = 0.0, 0
-        for batch in train_loader:
+        for step, batch in enumerate(train_loader):
             batch = _move(batch, device)
-            outputs = model(batch["image"], batch["seq_mask"])
-            loss, _ = study_loss(
-                outputs, batch, criterion, aux_weight=config.train.aux_slice_weight
-            )
-            optimizer.zero_grad(set_to_none=True)
-            loss.backward()
-            if config.train.grad_clip > 0:
-                nn.utils.clip_grad_norm_(model.parameters(), config.train.grad_clip)
-            optimizer.step()
+            with torch.autocast(device_type=device.type, enabled=use_amp):
+                outputs = model(batch["image"], batch["seq_mask"])
+                loss, _ = study_loss(
+                    outputs, batch, criterion, aux_weight=config.train.aux_slice_weight
+                )
+            scaler.scale(loss / accum_steps).backward()
+            if (step + 1) % accum_steps == 0 or (step + 1) == len(train_loader):
+                if config.train.grad_clip > 0:
+                    scaler.unscale_(optimizer)
+                    nn.utils.clip_grad_norm_(model.parameters(), config.train.grad_clip)
+                scaler.step(optimizer)
+                scaler.update()
+                optimizer.zero_grad(set_to_none=True)
             running += float(loss.detach())
             batches += 1
         scheduler.step()
 
         train_loss = running / max(1, batches)
-        val = predict_loader(model, val_loader, device, criterion=criterion)
+        val = predict_loader(model, val_loader, device, criterion=criterion, amp=use_amp)
         report = evaluate(val["labels"], val["probabilities"])
         val_auc = report["macro_auc"]
         if not np.isfinite(val_auc):
@@ -193,6 +232,7 @@ def train(config: Config) -> dict[str, object]:
                         "width": config.model.width,
                         "dropout": config.model.dropout,
                         "sequence_embedding": config.model.sequence_embedding,
+                        "backbone": config.model.backbone,
                     },
                     "config": config.to_dict(),
                     "labels": list(LABELS),
@@ -212,14 +252,14 @@ def train(config: Config) -> dict[str, object]:
     model.load_state_dict(checkpoint["model_state"])
 
     artifacts: dict[str, object] = {}
-    for split in ("train", "val", "test"):
+    for split in report_splits:
         try:
             subset = split_index(index, split)
         except ValueError:
             continue
         dataset = KneeStudyDataset(config.data.cache_dir, subset, train=False)
         loader = make_loader(dataset, config.train.batch_size, shuffle=False)
-        result = predict_loader(model, loader, device, criterion=criterion)
+        result = predict_loader(model, loader, device, criterion=criterion, amp=use_amp)
         report = evaluate(result["labels"], result["probabilities"])
         report["split"] = split
         artifacts[split] = report
@@ -238,6 +278,8 @@ def train(config: Config) -> dict[str, object]:
             "checkpoint": str(checkpoint_path),
             "parameters": count_parameters(model),
             "device": str(device),
+            "backbone": config.model.backbone,
+            "amp": bool(use_amp),
         },
     )
     _save_curves(history, Path(out_dir) / "curves.png")

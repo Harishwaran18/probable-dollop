@@ -21,6 +21,11 @@ class DataConfig:
     hflip: float = 0.0
     intensity_jitter: float = 0.10
     noise_sigma: float = 0.02
+    rotation: float = 0.0
+    scale: float = 0.0
+    translate: float = 0.0
+    slice_dropout: float = 0.0
+    seq_dropout: float = 0.0
 
 
 @dataclass
@@ -28,6 +33,9 @@ class ModelConfig:
     width: int = 32
     dropout: float = 0.2
     sequence_embedding: bool = True
+    backbone: str = "scratch"
+    pretrained: bool = False
+    freeze_epochs: int = 0
 
 
 @dataclass
@@ -46,6 +54,9 @@ class TrainConfig:
     grad_clip: float = 5.0
     early_stop_patience: int = 6
     out_dir: str = "runs/default"
+    amp: bool = True
+    accum_steps: int = 1
+    tta: int = 1
 
 
 @dataclass

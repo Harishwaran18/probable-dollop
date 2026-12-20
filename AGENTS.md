@@ -16,9 +16,11 @@ pip install torch torchvision --index-url https://download.pytorch.org/whl/cpu
 pip install -e ".[dev,app]"
 
 make lint                 # ruff check .
-make test                 # pytest, ~60 s CPU, 54 tests
+make test                 # pytest, ~20 s CPU, 68 tests
 python -m knee_mri demo --quick --studies 48 --epochs 2   # ~40 s smoke run
 python -m knee_mri demo --workdir artifacts/demo           # full run, ~10 min CPU
+python -m knee_mri cv --config configs/quick.yaml --cache artifacts/demo/data/cache \
+    --folds 3 --out runs/cv                                # k-fold + ensemble submission
 python -m knee_mri serve --checkpoint artifacts/demo/runs/best.pt \
     --cache artifacts/demo/data/cache --data artifacts/demo/data/synthetic
 ```
@@ -37,6 +39,23 @@ data, checkpoints or images derived from real patients.
   `[0, 1]`, one row per study/label pair, validated by
   `knee_mri.submission.validate_submission`.
 * Volumes are `(D, H, W)` in memory and `(H, W, D)` inside NIfTI files.
+* Augmentation masks last: an absent sequence is exactly zeros, so masking
+  cannot be undone by the noise that was applied before it.
+
+## Real data
+
+`docs/REAL_DATA.md` is the operator guide (Kaggle token, download, convert,
+cache, `cv`, submission); `notebooks/kaggle_train.ipynb` is the same path on a
+Kaggle GPU. The training code is shared: `train()` accepts explicit
+`train_index` / `val_index` so `cv.py` can reuse it unchanged.
+
+* `model.backbone` accepts `scratch` or a torchvision name; `torchvision` is an
+  optional extra (`pip install -e ".[backbones]"`) and is only imported when a
+  pretrained backbone is requested.
+* Pretrained weights are adapted to one channel by averaging the RGB kernels of
+  the first convolution. Do not "fix" this to a sum - it rescales activations.
+* `train.amp` and `train.accum_steps` are no-ops on CPU by design, so the same
+  config runs on a laptop.
 
 ## Design decisions worth not undoing
 

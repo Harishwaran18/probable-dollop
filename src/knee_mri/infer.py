@@ -27,6 +27,7 @@ def load_model(path: str | Path, device: str | torch.device = "cpu") -> tuple[to
         width=int(kwargs.get("width", 32)),
         dropout=float(kwargs.get("dropout", 0.2)),
         sequence_embedding=bool(kwargs.get("sequence_embedding", True)),
+        backbone=str(kwargs.get("backbone", "scratch")),
     )
     model.load_state_dict(checkpoint["model_state"])
     model.to(device).eval()
@@ -79,18 +80,47 @@ def predict_dirs(
     return predict_studies(model, prepared, device=device, batch_size=batch_size)
 
 
+TTA_GAMMAS = (1.0, 0.85, 1.15, 1.30)
+
+
+def tta_views(image: torch.Tensor, tta: int = 1) -> list[torch.Tensor]:
+    """Deterministic intensity views used for test-time augmentation.
+
+    Gamma changes mimic the scanner-to-scanner contrast variation that a model
+    trained on one site has to survive. No geometric views: they would move
+    anatomy relative to labels that are already only loosely localised.
+    """
+    tta = max(1, min(int(tta), len(TTA_GAMMAS)))
+    return [image if gamma == 1.0 else image.clamp(0.0, 1.0) ** gamma for gamma in TTA_GAMMAS[:tta]]
+
+
 def predict_cache(
     model: torch.nn.Module,
     cache_dir: str | Path,
     split: str | None = "test",
     batch_size: int = 8,
     device: str | torch.device = "cpu",
+    tta: int = 1,
 ) -> dict[str, object]:
-    """Score every study of a prepared cache split."""
+    """Score every study of a prepared cache split, optionally with TTA."""
     from knee_mri.data import split_index
     from knee_mri.preprocess import load_cache_index
 
     index = split_index(load_cache_index(cache_dir), split)
+    return predict_index(
+        model, cache_dir, index, batch_size=batch_size, device=device, tta=tta
+    )
+
+
+def predict_index(
+    model: torch.nn.Module,
+    cache_dir: str | Path,
+    index: pd.DataFrame,
+    batch_size: int = 8,
+    device: str | torch.device = "cpu",
+    tta: int = 1,
+) -> dict[str, object]:
+    """Score an arbitrary set of cached studies (used by cross-validation)."""
     dataset = KneeStudyDataset(cache_dir, index, train=False)
     loader = make_loader(dataset, batch_size, shuffle=False)
     device = torch.device(device)
@@ -99,15 +129,24 @@ def predict_cache(
     probabilities, attentions, study_ids = [], [], []
     with torch.no_grad():
         for batch in loader:
-            outputs = model(batch["image"].to(device), batch["seq_mask"].to(device))
-            probabilities.append(torch.sigmoid(outputs["logits"]).cpu().numpy())
-            attentions.append(outputs["attention"].cpu().numpy())
+            image = batch["image"].to(device)
+            seq_mask = batch["seq_mask"].to(device)
+            views = tta_views(image, tta)
+            averaged = None
+            for view in views:
+                outputs = model(view, seq_mask)
+                probability = torch.sigmoid(outputs["logits"])
+                averaged = probability if averaged is None else averaged + probability
+                if view is views[0]:
+                    attentions.append(outputs["attention"].cpu().numpy())
+            probabilities.append((averaged / len(views)).cpu().numpy())
             study_ids.extend(list(batch["study_id"]))
     return {
         "study_ids": study_ids,
         "probabilities": np.concatenate(probabilities) if probabilities else np.zeros((0, NUM_LABELS)),
         "attention": np.concatenate(attentions) if attentions else np.zeros((0, len(SEQUENCE_KEYS), 0)),
         "index": index,
+        "tta": int(tta),
     }
 
 

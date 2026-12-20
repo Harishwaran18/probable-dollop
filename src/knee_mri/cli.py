@@ -68,7 +68,24 @@ def build_parser() -> argparse.ArgumentParser:
     train.add_argument("--batch-size", type=int, default=None)
     train.add_argument("--lr", type=float, default=None)
     train.add_argument("--seed", type=int, default=None)
+    train.add_argument("--backbone", default=None, help="scratch | resnet18 | efficientnet_b0 | ...")
+    train.add_argument("--pretrained", action="store_true", help="load ImageNet weights")
     _add_common(train)
+
+    cv = sub.add_parser("cv", help="k-fold training, out-of-fold thresholds, ensembled submission")
+    cv.add_argument("--config", default=DEFAULT_CONFIG)
+    cv.add_argument("--cache", default=None, help="override data.cache_dir")
+    cv.add_argument("--out", default="runs/cv")
+    cv.add_argument("--folds", type=int, default=5)
+    cv.add_argument("--epochs", type=int, default=None)
+    cv.add_argument("--batch-size", type=int, default=None)
+    cv.add_argument("--lr", type=float, default=None)
+    cv.add_argument("--backbone", default=None, help="scratch | resnet18 | efficientnet_b0 | ...")
+    cv.add_argument("--pretrained", action="store_true", help="load ImageNet weights")
+    cv.add_argument("--tta", type=int, default=None, help="test-time augmentation views")
+    cv.add_argument("--no-test", action="store_true", help="skip the ensemble test prediction")
+    cv.add_argument("--seed", type=int, default=None)
+    _add_common(cv)
 
     evaluate = sub.add_parser("evaluate", help="score a checkpoint on a cache split")
     evaluate.add_argument("--checkpoint", required=True)
@@ -164,12 +181,42 @@ def cmd_train(args) -> int:
         train__epochs=args.epochs,
         train__batch_size=args.batch_size,
         train__lr=args.lr,
+        model__backbone=args.backbone,
+        model__pretrained=True if args.pretrained else None,
     )
     if args.seed is not None:
         config.seed = args.seed
     result = train(config)
     print(f"best val macro AUC: {result['best_val_macro_auc']:.4f}")
     print(f"checkpoint: {result['checkpoint']}")
+    return 0
+
+
+def cmd_cv(args) -> int:
+    from knee_mri.cv import cross_validate
+
+    config = Config.load(args.config)
+    config = config.override(
+        data__cache_dir=args.cache,
+        train__epochs=args.epochs,
+        train__batch_size=args.batch_size,
+        train__lr=args.lr,
+        model__backbone=args.backbone,
+        model__pretrained=True if args.pretrained else None,
+    )
+    if args.seed is not None:
+        config.seed = args.seed
+    summary = cross_validate(
+        config,
+        folds=args.folds,
+        out_dir=args.out,
+        tta=args.tta,
+        predict_test=not args.no_test,
+    )
+    print(f"out-of-fold macro AUC: {summary['oof_macro_auc']:.4f}")
+    print(f"out-of-fold macro F1 : {summary['oof_macro_f1']:.4f}")
+    if summary.get("submission"):
+        print(f"submission           : {summary['submission']} ({summary['submission_rows']} rows)")
     return 0
 
 
@@ -386,6 +433,7 @@ COMMANDS = {
     "synth": cmd_synth,
     "prepare": cmd_prepare,
     "train": cmd_train,
+    "cv": cmd_cv,
     "evaluate": cmd_evaluate,
     "predict": cmd_predict,
     "demo": cmd_demo,
