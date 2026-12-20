@@ -1,0 +1,20 @@
+cff-version: 1.2.0
+title: knee-mri
+message: If you use this prototype in academic work, please cite it as below.
+type: software
+license: Apache-2.0
+repository-code: https://github.com/Harishwaran18/probable-dollop
+abstract: >-
+  An open-source, runnable prototype for multi-label knee MRI abnormality
+  detection: DICOM/NIfTI ingestion, attention-MIL classifier, validation
+  metrics, explainability and a demo web application. Ships with synthetic
+  phantom studies so the full pipeline runs without competition data.
+keywords:
+  - knee MRI
+  - multi-label classification
+  - attention multiple-instance learning
+  - reproducible research
+authors:
+  - name: knee-mri contributors
+version: 0.1.0
+date-released: 2026-12-20

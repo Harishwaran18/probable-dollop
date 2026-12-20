@@ -1,0 +1,34 @@
+# Default training configuration for the knee-MRI prototype.
+seed: 1337
+
+data:
+  root: data/synthetic          # studies/, labels.csv, splits.csv live here
+  cache_dir: data/cache         # preprocessed uint8 volumes
+  image_size: 64                # in-plane resolution fed to the network
+  num_slices: 16                # slices sampled per sequence
+  num_workers: 0
+  augment: true
+  hflip: 0.0                    # laterality matters in knee MRI: off by default
+  intensity_jitter: 0.10
+  noise_sigma: 0.02
+
+model:
+  width: 32                     # base channel width of the slice encoder
+  dropout: 0.15
+  sequence_embedding: true
+
+train:
+  epochs: 20
+  batch_size: 16
+  lr: 0.002
+  weight_decay: 0.0001
+  warmup_epochs: 1
+  pos_weight: true
+  loss: asymmetric             # asymmetric | bce
+  asl_gamma_neg: 4.0
+  asl_gamma_pos: 0.0
+  asl_clip: 0.05
+  aux_slice_weight: 0.25        # deep supervision on slice masks (synthetic data only)
+  grad_clip: 5.0
+  early_stop_patience: 6
+  out_dir: runs/default
