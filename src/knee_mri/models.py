@@ -57,7 +57,11 @@ class SliceEncoder(nn.Module):
         )
         self.pool = nn.AdaptiveAvgPool2d(1)
         self.out_dim = 4 * w
-        self.target_layer = self.blocks[-1].conv
+
+    @property
+    def target_layer(self) -> nn.Module:
+        """Last convolutional block, used for Grad-CAM visualisations."""
+        return self.blocks[-1].conv
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         x = self.blocks(self.stem(x))
@@ -130,7 +134,13 @@ class TorchvisionEncoder(nn.Module):
 
         self.net = net
         self.out_dim = self._probe()
-        self.target_layer = self._find_target_layer()
+        # A list, not an attribute: assigning a Module as an attribute would
+        # register it a second time and duplicate its weights in the state dict.
+        self._target_layer = [self._find_target_layer()]
+
+    @property
+    def target_layer(self) -> nn.Module:
+        return self._target_layer[0]
 
     def _probe(self) -> int:
         was_training = self.net.training

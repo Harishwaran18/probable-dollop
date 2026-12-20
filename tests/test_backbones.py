@@ -38,6 +38,26 @@ def test_gradcam_target_is_a_module_inside_the_backbone():
     assert names, "Grad-CAM target must be reachable from the model"
 
 
+def test_state_dict_has_no_duplicate_target_layer_entries():
+    """Grad-CAM target must be a property, not a second registration."""
+    for backbone in ("scratch", "resnet18"):
+        model = build_model(width=8, backbone=backbone)
+        keys = list(model.state_dict())
+        assert not [k for k in keys if "target_layer" in k]
+        assert len(keys) == len(set(keys))
+
+
+def test_state_dict_round_trips_into_a_fresh_model():
+    model = build_model(width=8, backbone="resnet18")
+    clone = build_model(width=8, backbone="resnet18")
+    clone.load_state_dict(model.state_dict())
+    model.eval()
+    clone.eval()  # train mode would update BatchNorm statistics between forwards
+    image = torch.rand(1, 3, 2, 32, 32)
+    with torch.no_grad():
+        assert torch.allclose(model(image)["logits"], clone(image)["logits"], atol=1e-5)
+
+
 def test_freezing_the_encoder_stops_its_gradients():
     model = build_model(width=8, backbone="resnet18")
     model.set_encoder_trainable(False)
