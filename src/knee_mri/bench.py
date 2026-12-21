@@ -18,6 +18,7 @@ from knee_mri.data import KneeStudyDataset, make_loader, split_index
 from knee_mri.device import amp_policy, channels_last_ok, describe, resolve_device
 from knee_mri.losses import build_loss, study_loss
 from knee_mri.models import build_model
+from knee_mri.nvidia import configure_cuda
 from knee_mri.preprocess import build_cache, load_cache_index
 from knee_mri.synthetic import SynthConfig, generate_dataset
 from knee_mri.utils import ensure_dir, get_logger, set_seed
@@ -52,6 +53,12 @@ def benchmark(
     """Time ``warmup + steps`` training steps and report studies per second."""
     set_seed(config.seed)
     device = resolve_device(config.train.device)
+    cuda_flags = configure_cuda(
+        device,
+        tf32=config.train.tf32,
+        cudnn_benchmark=config.train.cudnn_benchmark,
+        deterministic=config.train.deterministic,
+    )
     policy = amp_policy(device, config.train.amp, config.train.amp_dtype)
 
     if cache_dir is None:
@@ -66,7 +73,13 @@ def benchmark(
 
     index = load_cache_index(cache_dir)
     subset = split_index(index, "train")
-    dataset = KneeStudyDataset(cache_dir, subset, train=config.data.augment, seed=config.seed)
+    dataset = KneeStudyDataset(
+        cache_dir,
+        subset,
+        train=config.data.augment,
+        seed=config.seed,
+        mmap=config.data.mmap,
+    )
     loader = make_loader(
         dataset,
         config.train.batch_size,
@@ -126,6 +139,8 @@ def benchmark(
         "batch_size": config.train.batch_size,
         "precision": str(policy.dtype).replace("torch.", "") if policy.enabled else "fp32",
         "channels_last": bool(getattr(model, "channels_last", False)),
+        "mmap": bool(config.data.mmap),
+        "cuda": cuda_flags,
         "steps": len(timings),
         "seconds_per_step": round(total_seconds / max(1, len(timings)), 4),
         "studies_per_second": round(total_studies / total_seconds, 2),

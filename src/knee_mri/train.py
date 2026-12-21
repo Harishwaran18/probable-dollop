@@ -21,10 +21,12 @@ from knee_mri.data import (
 )
 from knee_mri.device import AmpPolicy, amp_policy, channels_last_ok, resolve_device
 from knee_mri.distributed import barrier, broadcast_bool, cleanup, init_distributed
+from knee_mri.ema import ModelEMA
 from knee_mri.labels import LABELS, NUM_LABELS
 from knee_mri.losses import build_loss, study_loss
 from knee_mri.metrics import evaluate, format_report
 from knee_mri.models import build_model, count_parameters
+from knee_mri.nvidia import configure_cuda
 from knee_mri.preprocess import load_cache_index
 from knee_mri.utils import ensure_dir, get_logger, set_seed, write_json
 
@@ -120,6 +122,12 @@ def train(
         device = context.device
     main = context.is_main
     policy = amp_policy(device, config.train.amp, config.train.amp_dtype)
+    cuda_flags = configure_cuda(
+        device,
+        tf32=config.train.tf32,
+        cudnn_benchmark=config.train.cudnn_benchmark,
+        deterministic=config.train.deterministic,
+    )
     out_dir = ensure_dir(config.train.out_dir)
 
     def log(message: str, *args) -> None:
@@ -164,6 +172,7 @@ def train(
             slice_dropout=config.data.slice_dropout,
             seq_dropout=config.data.seq_dropout,
             seed=config.seed,
+            mmap=config.data.mmap,
         )
         val_dataset = KneeStudyDataset(config.data.cache_dir, val_index, train=False)
 
@@ -205,8 +214,11 @@ def train(
         if config.train.channels_last and channels_last_ok(device):
             model.to_channels_last(True)
         if config.train.compile and hasattr(torch, "compile"):
-            log("torch.compile enabled (the first step will be slow)")
-            model = torch.compile(model)
+            try:
+                model = torch.compile(model)
+                log("torch.compile enabled (the first step will be slow)")
+            except (RuntimeError, ImportError, AttributeError) as exc:
+                log("torch.compile unavailable, continuing eagerly: %s", exc)
         log(
             "model parameters: %s | backbone: %s | device: %s",
             f"{count_parameters(model):,}",
@@ -241,6 +253,9 @@ def train(
         )
         scaler = torch.amp.GradScaler("cuda", enabled=policy.needs_scaler)
         accum_steps = max(1, int(config.train.accum_steps))
+        ema = ModelEMA(base_model, decay=config.train.ema_decay) if config.train.ema_decay > 0 else None
+        if ema is not None:
+            log("EMA enabled (decay %.4f)", config.train.ema_decay)
 
         history: list[dict[str, float]] = []
         best_auc, best_epoch, stale = -1.0, -1, 0
@@ -268,6 +283,8 @@ def train(
                 start_epoch = int(saved.get("epoch", 0)) + 1
                 best_auc = float(saved.get("best_val_macro_auc", -1.0))
                 best_epoch = int(saved.get("best_epoch", -1))
+                if ema is not None and saved.get("ema_state"):
+                    ema.load_state_dict(saved["ema_state"])
                 if history_path.exists():
                     history = json.loads(history_path.read_text())
                 log("resumed %s at epoch %d (best AUC %.4f)", source.name, start_epoch, best_auc)
@@ -296,6 +313,8 @@ def train(
                     scaler.step(optimizer)
                     scaler.update()
                     optimizer.zero_grad(set_to_none=True)
+                    if ema is not None:
+                        ema.update(base_model)
                 running += float(loss.detach())
                 batches += 1
             scheduler.step()
@@ -312,9 +331,16 @@ def train(
                     base_model, val_loader, device, criterion=criterion, policy=policy
                 )
                 report = evaluate(val["labels"], val["probabilities"])
-                val_auc = report["macro_auc"]
-                if not np.isfinite(val_auc):
-                    val_auc = 0.0
+                raw_auc = report["macro_auc"] if np.isfinite(report["macro_auc"]) else 0.0
+                val_auc, weights, ema_auc = raw_auc, "raw", None
+                if ema is not None:
+                    ema_val = predict_loader(
+                        ema.module, val_loader, device, criterion=criterion, policy=policy
+                    )
+                    ema_report = evaluate(ema_val["labels"], ema_val["probabilities"])
+                    ema_auc = ema_report["macro_auc"] if np.isfinite(ema_report["macro_auc"]) else 0.0
+                    if ema_auc > raw_auc:
+                        val, report, val_auc, weights = ema_val, ema_report, ema_auc, "ema"
 
                 entry = {
                     "epoch": epoch,
@@ -323,19 +349,27 @@ def train(
                     "val_loss": val["loss"],
                     "val_macro_auc": float(val_auc),
                     "val_macro_f1": float(report["macro_f1"]),
+                    "val_macro_auc_raw": float(raw_auc),
+                    "val_macro_auc_ema": None if ema_auc is None else float(ema_auc),
+                    "weights": weights,
                     "seconds": round(seconds, 2),
                     "studies_per_second": round(throughput, 2),
                 }
                 history.append(entry)
                 LOGGER.info(
-                    "epoch %02d | train %.4f | val %.4f | val AUC %.4f | %.1fs | %.1f studies/s",
+                    "epoch %02d | train %.4f | val %.4f | val AUC %.4f (%s) | %.1fs | %.1f studies/s",
                     epoch,
                     entry["train_loss"],
                     entry["val_loss"],
                     entry["val_macro_auc"],
+                    weights,
                     entry["seconds"],
                     throughput,
                 )
+                if ema is not None:
+                    LOGGER.info(
+                        "epoch %02d | val AUC raw %.4f | ema %.4f", epoch, raw_auc, ema_auc
+                    )
 
                 improved = val_auc > best_auc + 1e-4
                 if improved:
@@ -344,9 +378,12 @@ def train(
                     stale += 1
 
                 if improved:
+                    winner = ema.module if weights == "ema" else base_model
                     torch.save(
                         {
-                            "model_state": base_model.state_dict(),
+                            "model_state": {k: v.detach().clone() for k, v in winner.state_dict().items()},
+                            "ema_state": ema.state_dict() if ema is not None else None,
+                            "weights": weights,
                             "model_kwargs": {
                                 "width": config.model.width,
                                 "dropout": config.model.dropout,
@@ -425,6 +462,8 @@ def train(
                     "backbone": config.model.backbone,
                     "amp": str(policy.dtype).replace("torch.", "") if policy.enabled else "fp32",
                     "channels_last": bool(base_model.channels_last),
+                    "ema_decay": float(config.train.ema_decay),
+                    "cuda": cuda_flags,
                     "distributed": context.enabled,
                     "world_size": context.world_size,
                     "studies_per_second": history[-1]["studies_per_second"] if history else 0.0,

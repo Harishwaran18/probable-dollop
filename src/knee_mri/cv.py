@@ -22,6 +22,7 @@ from knee_mri.infer import load_model, predict_cache, predict_index
 from knee_mri.labels import LABELS
 from knee_mri.metrics import evaluate, format_report
 from knee_mri.preprocess import load_cache_index
+from knee_mri.stratify import iterative_stratification
 from knee_mri.submission import validate_submission, write_submission
 from knee_mri.train import train
 from knee_mri.utils import ensure_dir, get_logger, write_json
@@ -30,15 +31,25 @@ LOGGER = get_logger(__name__)
 
 
 def fold_indices(index: pd.DataFrame, folds: int, seed: int) -> list[tuple[np.ndarray, np.ndarray]]:
-    """Shuffled K-fold over studies.
+    """K-fold over studies, stratified per finding when labels are available.
 
-    Multi-label stratification is not available out of the box, so folds are
-    shuffled uniformly. With a few hundred studies and prevalences above 10%
-    that is adequate; for very rare findings prefer a stratified splitter.
+    Rare findings are the reason this exists: with uniform shuffling a label
+    seen 15 times can land twice in one fold and never in another, which makes
+    the per-fold AUC and the out-of-fold thresholds unstable.
     """
     folds = max(2, int(folds))
     if folds > len(index):
         raise ValueError(f"cannot make {folds} folds from {len(index)} studies")
+
+    if set(LABELS).issubset(index.columns):
+        matrix = index[list(LABELS)].to_numpy(dtype=int)
+        folds_out = []
+        for val_rows in iterative_stratification(matrix, folds, seed=seed):
+            mask = np.ones(len(index), dtype=bool)
+            mask[val_rows] = False
+            folds_out.append((np.flatnonzero(mask), val_rows))
+        return folds_out
+
     splitter = KFold(n_splits=folds, shuffle=True, random_state=seed)
     return [(train_rows, val_rows) for train_rows, val_rows in splitter.split(np.arange(len(index)))]
 

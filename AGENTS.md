@@ -63,6 +63,23 @@ Kaggle GPU. The training code is shared: `train()` accepts explicit
 * `train.amp` and `train.accum_steps` are no-ops on CPU by design, so the same
   config runs on a laptop.
 
+## The GPU and efficiency stack
+
+* `nvidia.py` turns on cuDNN autotune and TF32; `device.py` picks the device,
+  the AMP dtype, the loader options and the sharing strategy; `distributed.py`
+  is DDP. `train.py` is the only place all three are wired together.
+* `ema.py` keeps a shadow copy of the weights. Both raw and EMA are validated
+  each epoch and the winner goes into `best.pt` as `model_state`; `weights` in
+  the checkpoint records which. `ema_state` is kept for analysis only, so
+  `load_model` never has to guess.
+* `export.py` writes ONNX (`torch.onnx.export`) and TorchScript. `verify_onnx`
+  needs `onnxruntime`; the parity check is skipped when it is missing.
+* The cache has two layouts. Compressed (default, one `.npz`) and flat
+  (`--no-compress`: `<id>.npy` volume + `<id>.npz` metadata), which `--mmap`
+  memory-maps. `load_prepared` reads both; mmap only applies to the flat one.
+* `docs/NVIDIA.md` is the answer to "should this be TensorFlow": no, and here is
+  why, plus the ONNX bridge for anyone who needs it.
+
 ## Design decisions worth not undoing
 
 * **No horizontal flips by default** (`data.hflip: 0.0`): flipping swaps medial
@@ -92,5 +109,10 @@ Kaggle GPU. The training code is shared: `train()` accepts explicit
   to the file-system sharing strategy. Batches above ~16 studies still fail, so
   keep `batch_size` small here or raise `--shm-size`.
 * No CUDA in the sandbox: the GPU paths (bf16/fp16 autocast, channels-last,
-  nccl) are unit tested only where they degrade to no-ops. DDP is verified with
-  gloo on CPU.
+  TF32, nccl) are unit tested only where they degrade to no-ops. DDP is verified
+  with gloo on CPU.
+* This torch build (2.16.0+cpu) has no usable TorchScript tracer
+  (`torch.jit._trace` is a module, not a function). `export.torchscript_available()`
+  reports it and the test skips; ONNX export works.
+* `np.load(..., mmap_mode="r")` does nothing for `.npz` members - numpy returns
+  plain arrays. That is why the flat layout stores the volume as a real `.npy`.

@@ -240,7 +240,7 @@ class KneeMRINet(nn.Module):
         attention = torch.softmax(scores, dim=-1) * available
 
         pooled = torch.einsum("bcs,bcsf->bcf", attention, features)  # (B, C, F)
-        mean_pooled = (features * available.unsqueeze(-1)).sum(dim=2) / float(slices)  # (B, C, F)
+        mean_pooled = (features * available.unsqueeze(-1)).sum(dim=2) / slices  # (B, C, F)
 
         study_features = torch.cat([pooled, mean_pooled], dim=2).flatten(1)
         logits = self.study_head(self.dropout(study_features))

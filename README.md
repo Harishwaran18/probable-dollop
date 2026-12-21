@@ -143,6 +143,24 @@ cue. On real MRI the opposite is true — that augmentation is the standard
 defence against memorising scanner and positioning artefacts — which is why
 `configs/gpu.yaml` turns it on and the phantom config leaves it off.
 
+## Does more data help?
+
+Same model, same configuration, same compute per study; only the number of
+training studies changes (80 px, 10 slices, 3 epochs, CPU):
+
+| Train studies | Best val macro AUC | Studies/s |
+| --- | ---: | ---: |
+| 700 | 0.755 | 19.0 |
+| 2,100 | 0.974 | 18.1 |
+
+Three times the data is worth +0.22 macro AUC and costs nothing per study. That
+is the point of the loader and cache work: the ceiling here is labelled data,
+not throughput. Phantom data again, so the absolute values do not transfer.
+
+Weight EMA, measured on the 168-study demo split over 8 epochs with one seed:
+0.759 without it, 0.771 with it. It is on by default and costs one extra model
+copy.
+
 ## Using real data
 
 The full walkthrough - Kaggle credentials, download, conversion, cross-validated
@@ -194,6 +212,12 @@ knee-mri train  --config configs/gpu.yaml --cache data/real_cache --out runs/gpu
   the device. `knee-mri prepare --workers 8` parallelises the DICOM decode.
 * `--resume` continues from `last.pt`, keeping the optimizer, the LR schedule
   and the best AUC, so a preempted run does not restart from zero.
+* Weight EMA (`train.ema_decay`, 0.999 by default) is evaluated next to the raw
+  weights every epoch and whichever scores better is what gets saved.
+* CUDA is tuned, not assumed: cuDNN autotuning, TF32, pinned memory and
+  channels-last are on by default (`--no-tf32` restores exact fp32).
+* Large caches can be stored uncompressed (`prepare --no-compress`) and
+  memory-mapped (`--mmap`), so workers share pages instead of copying volumes.
 * Multi-GPU is DDP through `torchrun`:
 
 ```bash
@@ -203,7 +227,13 @@ torchrun --standalone --nproc_per_node=2 -m knee_mri train   --config configs/gp
 `scripts/train_gpu.sh` chains doctor, bench and train and switches to `torchrun`
 when `NPROC>1`. A `Dockerfile.gpu` (CUDA 12.4 base) is included. Numbers,
 memory budgets and the knobs that matter are in
-[docs/SCALING.md](docs/SCALING.md).
+[docs/SCALING.md](docs/SCALING.md); the NVIDIA stack (TF32, cuDNN, TensorRT,
+ONNX export) and why there is no TensorFlow fork are in
+[docs/NVIDIA.md](docs/NVIDIA.md).
+
+For serving, `knee-mri export --checkpoint best.pt --out model.onnx --verify`
+writes a dynamic-batch ONNX graph, prints the matching `trtexec` command and
+checks it against ONNX Runtime (max logit difference ~1e-5).
 
 Measured here, not estimated: 700 studies at 80 px train at 10.4 studies/s on
 four CPU cores with two loader workers, and a two-rank gloo run of the same
@@ -225,6 +255,7 @@ cache reaches 7.4 studies/s on the 168-study demo split. The GPU numbers in
 | `knee-mri serve` | FastAPI demo UI on port 12000 |
 | `knee-mri info` | summarise a dataset or cache |
 | `knee-mri doctor` | hardware, precision and cache readiness |
+| `knee-mri export` | ONNX / TorchScript export, with an optional parity check |
 | `knee-mri bench` | studies/s and peak memory for a configuration |
 
 `knee-mri <command> --help` documents every flag.

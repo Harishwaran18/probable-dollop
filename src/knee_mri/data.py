@@ -33,6 +33,7 @@ class KneeStudyDataset(Dataset):
         slice_dropout: float = 0.0,
         seq_dropout: float = 0.0,
         seed: int = 0,
+        mmap: bool = False,
     ) -> None:
         self.cache_dir = Path(cache_dir)
         self.index = index.reset_index(drop=True)
@@ -45,6 +46,7 @@ class KneeStudyDataset(Dataset):
         self.translate = translate
         self.slice_dropout = slice_dropout
         self.seq_dropout = seq_dropout
+        self.mmap = mmap
         self.rng = np.random.default_rng(seed)
 
     def __len__(self) -> int:
@@ -53,7 +55,7 @@ class KneeStudyDataset(Dataset):
     def __getitem__(self, item: int) -> dict[str, torch.Tensor | str]:
         row = self.index.iloc[item]
         study_id = str(row["study_id"])
-        payload = load_prepared(cache_path(self.cache_dir, study_id))
+        payload = load_prepared(cache_path(self.cache_dir, study_id), mmap=self.mmap)
         image = payload["vol"].astype(np.float32) / 255.0
         present = payload["present"].astype(np.float32)
         mask = payload["mask"].astype(np.float32)

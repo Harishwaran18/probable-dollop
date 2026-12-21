@@ -111,22 +111,49 @@ def cache_path(cache_dir: str | Path, study_id: str) -> Path:
     return Path(cache_dir) / f"{study_id}.npz"
 
 
-def save_prepared(prepared: PreparedStudy, cache_dir: str | Path) -> Path:
+def save_prepared(
+    prepared: PreparedStudy, cache_dir: str | Path, compress: bool = True
+) -> Path:
+    """Write one study.
+
+    ``compress=False`` stores the volume as a plain ``.npy`` next to a small
+    metadata archive. That costs disk but lets the volume be memory-mapped and
+    skips inflate on every read, which is what large caches want.
+    """
     path = cache_path(cache_dir, prepared.study_id)
     path.parent.mkdir(parents=True, exist_ok=True)
-    np.savez_compressed(
-        path,
-        vol=prepared.volume,
-        present=prepared.present,
-        mask=prepared.mask,
-        has_mask=np.uint8(prepared.mask.any()),
-    )
+    meta = {
+        "present": prepared.present,
+        "mask": prepared.mask,
+        "has_mask": np.uint8(prepared.mask.any()),
+    }
+    if compress:
+        np.savez_compressed(path, vol=prepared.volume, **meta)
+        return path
+    np.save(volume_path(cache_dir, prepared.study_id), prepared.volume)
+    np.savez_compressed(path, **meta)
     return path
 
 
-def load_prepared(path: str | Path) -> dict[str, np.ndarray]:
+def volume_path(cache_dir: str | Path, study_id: str) -> Path:
+    return Path(cache_dir) / f"{study_id}.npy"
+
+
+def load_prepared(path: str | Path, mmap: bool = False) -> dict[str, np.ndarray]:
+    """Read a cached study, whichever layout it was written with.
+
+    ``mmap=True`` memory-maps the volume when the cache stores it uncompressed,
+    so worker processes share pages instead of each copying the study.
+    """
+    path = Path(path)
     with np.load(path) as archive:
-        return {key: archive[key] for key in archive.files}
+        payload = {key: archive[key] for key in archive.files}
+    flat = path.with_suffix(".npy")
+    if flat.exists():
+        payload["vol"] = np.load(flat, mmap_mode="r") if mmap else np.load(flat)
+    elif mmap:
+        payload["vol"] = payload["vol"]
+    return payload
 
 
 def _prepare_one(
@@ -136,13 +163,14 @@ def _prepare_one(
     image_size: int,
     num_slices: int,
     label_row: dict | None,
+    compress: bool = True,
 ) -> str:
     """Worker body: convert a single study. Module level so it can be pickled."""
     study = load_study(Path(study_dir), study_id=study_id)
     if label_row is not None:
         attach_labels(study, label_row)
     prepared = prepare_study(study, image_size=image_size, num_slices=num_slices)
-    save_prepared(prepared, cache_dir)
+    save_prepared(prepared, cache_dir, compress=compress)
     return study_id
 
 
@@ -154,6 +182,7 @@ def build_cache(
     overwrite: bool = False,
     limit: int | None = None,
     workers: int = 0,
+    compress: bool = True,
 ) -> pd.DataFrame:
     """Preprocess every study under ``root`` into ``cache_dir``.
 
@@ -203,6 +232,7 @@ def build_cache(
                     image_size,
                     num_slices,
                     label_row_for(study_dir.name),
+                    compress,
                 ): study_dir.name
                 for study_dir in pending
             }
@@ -222,6 +252,7 @@ def build_cache(
                 image_size,
                 num_slices,
                 label_row_for(study_dir.name),
+                compress,
             )
             rows.append({"study_id": study_dir.name, "cached": False})
             if i % 25 == 0 or i == len(pending):

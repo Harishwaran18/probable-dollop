@@ -18,6 +18,7 @@ class DataConfig:
     num_slices: int = 16
     num_workers: int = 0
     prefetch_factor: int = 2
+    mmap: bool = False
     augment: bool = True
     hflip: float = 0.0
     intensity_jitter: float = 0.10
@@ -60,6 +61,10 @@ class TrainConfig:
     amp_dtype: str = "auto"
     channels_last: bool = True
     compile: bool = False
+    tf32: bool = True
+    cudnn_benchmark: bool = True
+    deterministic: bool = False
+    ema_decay: float = 0.999
     accum_steps: int = 1
     tta: int = 1
     distributed: bool = False

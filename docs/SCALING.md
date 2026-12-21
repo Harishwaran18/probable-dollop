@@ -48,6 +48,74 @@ Cache sizing is the other constraint: one study is `3 × 16 × 192 × 192` uint8
 plus masks, about 1.8 MB compressed. 4,400 studies is roughly 8 GB, so keep the
 cache on a fast local disk and not on a network mount.
 
+### Accuracy levers, in the order they pay off
+
+1. **More data.** Everything else is a rounding error next to doubling the
+   number of studies with labels. The pipeline is built for it: parallel
+   restartable caching, multi-worker loaders, resumable runs.
+2. **A pretrained backbone.** `--backbone resnet34 --pretrained` (or
+   EfficientNet/ConvNeXt) is worth more than any hyperparameter when the dataset
+   is small. Set `model.freeze_epochs` to warm up the head first.
+3. **Stratified folds.** `knee-mri cv` now splits per finding, so a label with
+   20 positives is not concentrated in one validation fold. Rare-finding AUC and
+   the out-of-fold thresholds both get steadier.
+4. **Weight EMA.** On by default (`train.ema_decay: 0.999`); the averaged
+   weights are validated next to the raw ones every epoch and the better one is
+   saved.
+5. **TTA at inference.** `--tta 4` averages horizontal flips and small shifts.
+   Only enable flips for findings that are not side-specific.
+6. **Threshold tuning.** `cv` writes per-label thresholds from out-of-fold
+   predictions; `predict --thresholds` uses them. This changes F1 far more than
+   it changes AUC.
+
+### Measured: does the data volume actually pay?
+
+Same configuration (`configs/quick.yaml`, `scratch` backbone, 80 px, 10 slices,
+batch 8, 2 loader workers, 3 epochs, EMA on), only the number of training
+studies changes:
+
+| Train studies | Best val macro AUC | Studies/s | Epoch time |
+| --- | --- | --- | --- |
+| 700 | 0.7545 | 19.0 | 37 s |
+| 2,100 | 0.9739 | 18.1 | 116 s |
+
+Three times the data is worth +0.22 macro AUC at identical per-study cost. That
+is the synthetic phantom distribution, so the absolute numbers will not transfer
+to real knees, but the shape of the result will: with this architecture the data
+volume dominates every hyperparameter.
+
+For reference, 700 studies at 16 slices instead of 10 (60% more compute per
+study) reach 0.7716 in the same 3 epochs at 9.0 studies/s.
+
+### Cache layout on very large datasets
+
+The default cache is one compressed `.npz` per study. That is compact, but every
+read pays inflate. `prepare --no-compress` writes the volume as a plain `.npy`
+next to a small metadata archive, which `--mmap` then memory-maps: workers share
+the same pages and the kernel drops cold ones under pressure, so RAM stops
+growing with the size of the cache. It costs disk (see the measured table
+below).
+
+Measured on a 3,000-study, 80 px, 10-slice cache with two loader workers and
+augmentation on, reading 600 studies:
+
+| Layout | Loader throughput | Disk |
+| --- | --- | --- |
+| compressed `.npz` | 232 studies/s | 513 MB |
+| flat `.npy` + `--mmap` | 314 studies/s | 563 MB |
+
+Dropping compression buys 36% loader throughput for 10% more disk. At this size
+the page cache holds the whole cache, so `--mmap` adds little on top; it matters
+when the cache is larger than RAM, which is the case that motivated it.
+
+### Weight EMA
+
+`train.ema_decay` keeps a shadow copy of the weights updated as
+`shadow = decay * shadow + (1 - decay) * weights` with a warmup schedule. Both
+the raw and the averaged weights are validated every epoch and the better one is
+written to `best.pt` (`weights` in the checkpoint says which). It costs one extra
+model copy and one extra validation pass per epoch.
+
 ### Containers and `/dev/shm`
 
 Docker gives `/dev/shm` 64 MB by default, which one batch of volumes can fill.
