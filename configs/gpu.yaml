@@ -10,7 +10,8 @@ data:
   cache_dir: data/real_cache
   image_size: 192
   num_slices: 16
-  num_workers: 8
+  num_workers: -1        # one loader worker per core
+  prefetch_factor: 4
   augment: true
   hflip: 0.0
   intensity_jitter: 0.15
@@ -31,8 +32,8 @@ model:
 
 train:
   epochs: 25
-  batch_size: 2
-  accum_steps: 4
+  batch_size: 4
+  accum_steps: 2
   lr: 2.0e-4
   weight_decay: 0.01
   warmup_epochs: 1
@@ -43,6 +44,11 @@ train:
   aux_slice_weight: 0.15
   grad_clip: 5.0
   early_stop_patience: 6
+  device: auto
   amp: true
+  amp_dtype: auto        # bf16 on Ampere+, fp16 + scaler on P100/T4
+  channels_last: true
+  compile: false         # flip on for ~10-20% extra once the run is stable
+  save_every: 1
   tta: 3
   out_dir: runs/gpu

@@ -11,6 +11,7 @@ import torch
 import torch.nn.functional as F
 from torch.utils.data import DataLoader, Dataset
 
+from knee_mri.device import configure_sharing_strategy, loader_kwargs
 from knee_mri.labels import LABELS, NUM_LABELS
 from knee_mri.preprocess import cache_path, load_prepared
 
@@ -146,14 +147,23 @@ def make_loader(
     batch_size: int,
     shuffle: bool,
     num_workers: int = 0,
+    device: torch.device | str | None = None,
+    prefetch_factor: int = 2,
+    sampler=None,
+    drop_last: bool = False,
 ) -> DataLoader:
+    """Build a loader with pinned memory and worker prefetch where they help."""
+    device = torch.device(device or "cpu")
+    kwargs = loader_kwargs(device, num_workers, prefetch_factor)
+    if kwargs["num_workers"] > 0:
+        configure_sharing_strategy()
     return DataLoader(
         dataset,
         batch_size=batch_size,
-        shuffle=shuffle,
-        num_workers=num_workers,
-        drop_last=False,
-        pin_memory=False,
+        shuffle=shuffle and sampler is None,
+        sampler=sampler,
+        drop_last=drop_last,
+        **kwargs,
     )
 
 

@@ -129,6 +129,23 @@ def load_prepared(path: str | Path) -> dict[str, np.ndarray]:
         return {key: archive[key] for key in archive.files}
 
 
+def _prepare_one(
+    study_dir: str,
+    study_id: str,
+    cache_dir: str,
+    image_size: int,
+    num_slices: int,
+    label_row: dict | None,
+) -> str:
+    """Worker body: convert a single study. Module level so it can be pickled."""
+    study = load_study(Path(study_dir), study_id=study_id)
+    if label_row is not None:
+        attach_labels(study, label_row)
+    prepared = prepare_study(study, image_size=image_size, num_slices=num_slices)
+    save_prepared(prepared, cache_dir)
+    return study_id
+
+
 def build_cache(
     root: str | Path,
     cache_dir: str | Path,
@@ -136,8 +153,13 @@ def build_cache(
     num_slices: int,
     overwrite: bool = False,
     limit: int | None = None,
+    workers: int = 0,
 ) -> pd.DataFrame:
     """Preprocess every study under ``root`` into ``cache_dir``.
+
+    Studies already cached are skipped unless ``overwrite`` is set, so a large
+    DICOM conversion can be interrupted and restarted. ``workers > 1`` spreads
+    decoding across processes, which is where the time goes on real data.
 
     Returns the index of cached studies joined with labels and splits.
     """
@@ -151,22 +173,64 @@ def build_cache(
 
     started = time.time()
     rows = []
-    for i, study_dir in enumerate(study_dirs, start=1):
-        study_id = study_dir.name
-        target = cache_path(cache_dir, study_id)
-        if target.exists() and not overwrite:
-            rows.append({"study_id": study_id, "cached": True})
-            continue
-        study = load_study(study_dir, study_id=study_id)
-        if study_id in label_rows.index:
-            attach_labels(study, label_rows.loc[study_id])
-        prepared = prepare_study(study, image_size=image_size, num_slices=num_slices)
-        save_prepared(prepared, cache_dir)
-        rows.append({"study_id": study_id, "cached": False})
-        if i % 25 == 0 or i == len(study_dirs):
-            LOGGER.info("prepared %d/%d studies", i, len(study_dirs))
+    pending = [
+        study_dir
+        for study_dir in study_dirs
+        if overwrite or not cache_path(cache_dir, study_dir.name).exists()
+    ]
+    rows.extend(
+        {"study_id": study_dir.name, "cached": True}
+        for study_dir in study_dirs
+        if study_dir not in pending
+    )
 
-    index = pd.DataFrame(rows)
+    def label_row_for(study_id: str) -> dict | None:
+        if study_id in label_rows.index:
+            return label_rows.loc[study_id].to_dict()
+        return None
+
+    if workers and workers > 1 and len(pending) > 1:
+        from concurrent.futures import ProcessPoolExecutor, as_completed
+
+        LOGGER.info("preparing %d studies with %d workers", len(pending), workers)
+        with ProcessPoolExecutor(max_workers=workers) as pool:
+            futures = {
+                pool.submit(
+                    _prepare_one,
+                    str(study_dir),
+                    study_dir.name,
+                    str(cache_dir),
+                    image_size,
+                    num_slices,
+                    label_row_for(study_dir.name),
+                ): study_dir.name
+                for study_dir in pending
+            }
+            for i, future in enumerate(as_completed(futures), start=1):
+                rows.append({"study_id": future.result(), "cached": False})
+                if i % 25 == 0 or i == len(pending):
+                    elapsed = time.time() - started
+                    LOGGER.info(
+                        "prepared %d/%d studies (%.1f/min)", i, len(pending), 60.0 * i / max(elapsed, 1e-6)
+                    )
+    else:
+        for i, study_dir in enumerate(pending, start=1):
+            _prepare_one(
+                str(study_dir),
+                study_dir.name,
+                str(cache_dir),
+                image_size,
+                num_slices,
+                label_row_for(study_dir.name),
+            )
+            rows.append({"study_id": study_dir.name, "cached": False})
+            if i % 25 == 0 or i == len(pending):
+                elapsed = time.time() - started
+                LOGGER.info(
+                    "prepared %d/%d studies (%.1f/min)", i, len(pending), 60.0 * i / max(elapsed, 1e-6)
+                )
+
+    index = pd.DataFrame(rows).sort_values("study_id").reset_index(drop=True)
     index = index.merge(labels, on="study_id", how="left")
     if splits is not None:
         index = index.merge(splits, on="study_id", how="left")

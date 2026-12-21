@@ -212,6 +212,14 @@ class KneeMRINet(nn.Module):
         # visible on one plane would otherwise be averaged away by the others.
         self.study_head = nn.Linear(2 * feat * num_sequences, num_labels)
         self.slice_head = nn.Linear(feat, num_labels)
+        self.channels_last = False
+
+    def to_channels_last(self, enabled: bool = True) -> KneeMRINet:
+        """Run the conv stack in NHWC, which uses tensor cores on modern GPUs."""
+        self.channels_last = bool(enabled)
+        if self.channels_last:
+            self.to(memory_format=torch.channels_last)
+        return self
 
     def forward(self, image: torch.Tensor, seq_mask: torch.Tensor | None = None) -> dict[str, torch.Tensor]:
         """``image``: ``(B, C, S, H, W)``; ``seq_mask``: ``(B, C)`` with 1 = present."""
@@ -220,6 +228,8 @@ class KneeMRINet(nn.Module):
             seq_mask = torch.ones(batch, channels, device=image.device)
 
         frames = image.reshape(batch * channels * slices, 1, height, width)
+        if self.channels_last:
+            frames = frames.contiguous(memory_format=torch.channels_last)
         features = self.encoder(frames).reshape(batch, channels, slices, -1)
         if self.sequence_embedding is not None:
             features = features + self.sequence_embedding[:channels][None, :, None, :]

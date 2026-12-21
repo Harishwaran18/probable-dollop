@@ -16,13 +16,19 @@ pip install torch torchvision --index-url https://download.pytorch.org/whl/cpu
 pip install -e ".[dev,app]"
 
 make lint                 # ruff check .
-make test                 # pytest, ~20 s CPU, 70 tests
+make test                 # pytest, ~90 s CPU, 95 tests (one launches 2-rank DDP)
 python -m knee_mri demo --quick --studies 48 --epochs 2   # ~40 s smoke run
 python -m knee_mri demo --workdir artifacts/demo           # full run, ~10 min CPU
 python -m knee_mri cv --config configs/quick.yaml --cache artifacts/demo/data/cache \
     --folds 3 --out runs/cv                                # k-fold + ensemble submission
 python -m knee_mri serve --checkpoint artifacts/demo/runs/best.pt \
     --cache artifacts/demo/data/cache --data artifacts/demo/data/synthetic
+
+python -m knee_mri doctor --cache artifacts/demo/data/cache   # hardware + cache report
+python -m knee_mri bench --cache artifacts/demo/data/cache --steps 3 --warmup 1
+python -m torch.distributed.run --standalone --nproc_per_node=2 --module knee_mri \
+    train --config configs/quick.yaml --cache artifacts/demo/data/cache \
+    --out artifacts/ddp_test --epochs 1 --batch-size 8 --workers 0 --distributed
 ```
 
 `artifacts/`, `data/`, `runs/` and `*.pt` are gitignored. Never commit generated
@@ -79,3 +85,12 @@ Kaggle GPU. The training code is shared: `train()` accepts explicit
   the CUDA build and is much larger.
 * `create_app` needs `data_root` (or a cache whose parent contains
   `synthetic/`) to resolve study directories for the UI.
+* Validation must call the unwrapped module (`base_model`), never the DDP
+  wrapper: DDP broadcasts buffers in `forward`, so rank 0 would deadlock
+  against the other ranks waiting at `broadcast_bool`.
+* This container has a 64 MB `/dev/shm`; `make_loader` detects that and switches
+  to the file-system sharing strategy. Batches above ~16 studies still fail, so
+  keep `batch_size` small here or raise `--shm-size`.
+* No CUDA in the sandbox: the GPU paths (bf16/fp16 autocast, channels-last,
+  nccl) are unit tested only where they degrade to no-ops. DDP is verified with
+  gloo on CPU.

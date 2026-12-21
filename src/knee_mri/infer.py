@@ -121,16 +121,16 @@ def predict_index(
     tta: int = 1,
 ) -> dict[str, object]:
     """Score an arbitrary set of cached studies (used by cross-validation)."""
-    dataset = KneeStudyDataset(cache_dir, index, train=False)
-    loader = make_loader(dataset, batch_size, shuffle=False)
     device = torch.device(device)
+    dataset = KneeStudyDataset(cache_dir, index, train=False)
+    loader = make_loader(dataset, batch_size, shuffle=False, device=device)
     model.eval()
 
     probabilities, attentions, study_ids = [], [], []
     with torch.no_grad():
         for batch in loader:
-            image = batch["image"].to(device)
-            seq_mask = batch["seq_mask"].to(device)
+            image = batch["image"].to(device, non_blocking=True)
+            seq_mask = batch["seq_mask"].to(device, non_blocking=True)
             views = tta_views(image, tta)
             averaged = None
             for view in views:

@@ -17,6 +17,7 @@ class DataConfig:
     image_size: int = 64
     num_slices: int = 16
     num_workers: int = 0
+    prefetch_factor: int = 2
     augment: bool = True
     hflip: float = 0.0
     intensity_jitter: float = 0.10
@@ -54,9 +55,16 @@ class TrainConfig:
     grad_clip: float = 5.0
     early_stop_patience: int = 6
     out_dir: str = "runs/default"
+    device: str = "auto"
     amp: bool = True
+    amp_dtype: str = "auto"
+    channels_last: bool = True
+    compile: bool = False
     accum_steps: int = 1
     tta: int = 1
+    distributed: bool = False
+    resume: bool = False
+    save_every: int = 1
 
 
 @dataclass

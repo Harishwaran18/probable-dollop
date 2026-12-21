@@ -17,6 +17,7 @@ from sklearn.model_selection import KFold
 
 from knee_mri.config import Config
 from knee_mri.data import label_matrix
+from knee_mri.device import resolve_device
 from knee_mri.infer import load_model, predict_cache, predict_index
 from knee_mri.labels import LABELS
 from knee_mri.metrics import evaluate, format_report
@@ -57,6 +58,7 @@ def cross_validate(
 ) -> dict[str, object]:
     """Train ``folds`` models, tune thresholds out-of-fold, write a submission."""
     out_dir = ensure_dir(out_dir or config.train.out_dir)
+    device = resolve_device(config.train.device)
     index = load_cache_index(config.data.cache_dir)
 
     # Cross-validate on every labelled study that is not the held-out test split.
@@ -91,8 +93,10 @@ def cross_validate(
         checkpoint = str(result["checkpoint"])
         checkpoints.append(checkpoint)
 
-        model, _ = load_model(checkpoint)
-        prediction = predict_index(model, config.data.cache_dir, pool.iloc[val_rows], tta=tta)
+        model, _ = load_model(checkpoint, device=device)
+        prediction = predict_index(
+            model, config.data.cache_dir, pool.iloc[val_rows], tta=tta, device=device
+        )
         oof_probabilities[val_rows] = prediction["probabilities"]
         oof_ids.extend(prediction["study_ids"])
 
@@ -165,13 +169,16 @@ def _ensemble_test_predictions(
     out_dir: Path,
 ) -> tuple[np.ndarray, list[str]]:
     """Average the fold models over the held-out test split."""
+    device = resolve_device(config.train.device)
     total: np.ndarray | None = None
     study_ids: list[str] = []
     used = 0
     for checkpoint in checkpoints:
-        model, _ = load_model(checkpoint)
+        model, _ = load_model(checkpoint, device=device)
         try:
-            prediction = predict_cache(model, config.data.cache_dir, split="test", tta=tta)
+            prediction = predict_cache(
+                model, config.data.cache_dir, split="test", tta=tta, device=device
+            )
         except ValueError:
             LOGGER.warning("no test split in the cache - skipping ensemble submission")
             return np.zeros((0, len(LABELS))), []
