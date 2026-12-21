@@ -114,31 +114,132 @@ macro AUC, so the remaining gap is model capacity and training time, not data
 plumbing. Numbers are single-seed and come from a 36-study test split, so treat
 the third decimal as noise.
 
+### Cross-validation
+
+`knee-mri cv` trains one model per fold and scores every study out-of-fold, so
+the number below is not the result of a lucky 36-study split. Same phantom
+cache, CPU only, three folds, sixteen epochs, two TTA views:
+
+| Recipe | Fold AUCs | OOF macro AUC | OOF macro F1 | OOF mAP |
+| --- | --- | ---: | ---: | ---: |
+| demo recipe (photometric aug only) | 0.804 / 0.789 / 0.811 | **0.778** | 0.645 | 0.637 |
+| + affine, slice and sequence dropout | 0.678 / 0.691 / 0.698 / 0.733 | 0.657 | 0.551 | 0.473 |
+
+Per finding, the out-of-fold spread is wide: fracture 1.000, joint effusion
+0.999, bone marrow oedema 0.981 and osteoarthritis 0.940 are essentially solved,
+cartilage defects reach 0.820, ACL 0.722, the menisci 0.65-0.66, and the LCL
+(0.502) and patellar tendinopathy (0.580) stay near chance at this budget. Those
+last two are the findings whose phantom signature is a single low-contrast
+ellipse on one plane — more epochs and a pretrained backbone are the fix, not a
+different loss.
+
+Two things worth reading from that table. The pooled OOF AUC sits below the
+per-fold AUCs because each fold's probabilities are calibrated slightly
+differently; averaging the fold AUCs would be the optimistic number, and the
+pooled one is what a submission actually gets scored on. And the heavier
+augmentation *lowers* phantom accuracy: phantoms encode their findings at fixed
+positions and planes, so rotating, shifting and deleting a sequence destroys the
+cue. On real MRI the opposite is true — that augmentation is the standard
+defence against memorising scanner and positioning artefacts — which is why
+`configs/gpu.yaml` turns it on and the phantom config leaves it off.
+
+## Does more data help?
+
+Same model, same configuration, same compute per study; only the number of
+training studies changes (80 px, 10 slices, 3 epochs, CPU):
+
+| Train studies | Best val macro AUC | Studies/s |
+| --- | ---: | ---: |
+| 700 | 0.755 | 19.0 |
+| 2,100 | 0.974 | 18.1 |
+
+Three times the data is worth +0.22 macro AUC and costs nothing per study. That
+is the point of the loader and cache work: the ceiling here is labelled data,
+not throughput. Phantom data again, so the absolute values do not transfer.
+
+Weight EMA, measured on the 168-study demo split over 8 epochs with one seed:
+0.759 without it, 0.771 with it. It is on by default and costs one extra model
+copy.
+
 ## Using real data
 
+The full walkthrough - Kaggle credentials, download, conversion, cross-validated
+training and submission - is in [docs/REAL_DATA.md](docs/REAL_DATA.md). The
+short version:
+
 ```bash
-# 1. convert a DICOM tree (e.g. the competition's train_series directory)
-python -m knee_mri convert --dicom-root /data/knee/train_series \
-    --out data/real --labels /data/knee/train.csv
+# 1. download + convert + cache in one go (needs ~/.kaggle/kaggle.json)
+scripts/kaggle_prepare.sh <competition-slug> data/kaggle
 
-# 2. normalise + cache (choose your resolution; 128-224 px is typical)
-python -m knee_mri prepare --data data/real --cache data/real_cache \
-    --image-size 128 --slices 24
+# 2. 5-fold training with a pretrained backbone, OOF thresholds, ensemble submission
+python -m knee_mri cv --config configs/gpu.yaml \
+    --cache data/kaggle/cache --folds 5 --out runs/cv_real
 
-# 3. train (edit configs/default.yaml or override on the command line)
-python -m knee_mri train --config configs/default.yaml \
-    --cache data/real_cache --out runs/real --epochs 30
-
-# 4. predict on unseen studies and write a submission
-python -m knee_mri predict --checkpoint runs/real/best.pt \
+# 3. score new studies with the tuned thresholds
+python -m knee_mri predict --checkpoint runs/cv_real/fold0/best.pt \
     --input data/real_test --out submission.csv \
-    --thresholds runs/real/metrics_val.json --explain artifacts/explanations
+    --thresholds runs/cv_real/thresholds.json --explain artifacts/explanations
 ```
+
+`configs/gpu.yaml` uses `efficientnet_b0` with ImageNet weights, mixed
+precision, gradient accumulation and affine/masking augmentation. Any of
+`scratch`, `resnet18`, `resnet34`, `resnet50`, `efficientnet_b0`,
+`convnext_tiny` or `densenet121` works: `--backbone resnet50 --pretrained`.
 
 The dataset contract (`studies/<id>/<sequence>.nii.gz`, `labels.csv`,
 `splits.csv`) is documented in [docs/DATA.md](docs/DATA.md). Anything that
 respects it works, whether it came from Kaggle, a hospital PACS export or your
 own preprocessing.
+
+A [Kaggle notebook](notebooks/kaggle_train.ipynb) runs the same pipeline on a
+free GPU if you would rather not provision a machine.
+
+## GPU and bigger datasets
+
+Nothing is CPU-only by construction: the device, the precision and the loader
+are chosen at runtime and can be overridden per run.
+
+```bash
+knee-mri doctor --cache data/real_cache           # hardware, precision, cache size
+knee-mri bench  --config configs/gpu.yaml --cache data/real_cache
+knee-mri train  --config configs/gpu.yaml --cache data/real_cache --out runs/gpu
+```
+
+* `--device auto|cpu|cuda|cuda:1|mps` (or `KNEE_MRI_DEVICE`) picks the target.
+* Mixed precision is automatic: bf16 on Ampere and newer, fp16 with a gradient
+  scaler on P100/T4, fp32 on CPU and MPS. `--amp-dtype fp32` turns it off.
+* `--workers -1` gives one loader worker per core; pinning and prefetch follow
+  the device. `knee-mri prepare --workers 8` parallelises the DICOM decode.
+* `--resume` continues from `last.pt`, keeping the optimizer, the LR schedule
+  and the best AUC, so a preempted run does not restart from zero.
+* Weight EMA (`train.ema_decay`, 0.999 by default) is evaluated next to the raw
+  weights every epoch and whichever scores better is what gets saved.
+* CUDA is tuned, not assumed: cuDNN autotuning, TF32, pinned memory and
+  channels-last are on by default (`--no-tf32` restores exact fp32).
+* Large caches can be stored uncompressed (`prepare --no-compress`) and
+  memory-mapped (`--mmap`), so workers share pages instead of copying volumes.
+* Multi-GPU is DDP through `torchrun`:
+
+```bash
+torchrun --standalone --nproc_per_node=2 -m knee_mri train   --config configs/gpu.yaml --cache data/real_cache --out runs/gpu --distributed
+```
+
+`scripts/train_gpu.sh` chains doctor, bench and train and switches to `torchrun`
+when `NPROC>1`; `CACHE`, `CONFIG`, `OUT`, `WORKERS`, `EPOCHS` and `BATCH`
+override everything it decides. A `Dockerfile.gpu` (CUDA 12.4 base) is included. Numbers,
+memory budgets and the knobs that matter are in
+[docs/SCALING.md](docs/SCALING.md); the NVIDIA stack (TF32, cuDNN, TensorRT,
+ONNX export) and why there is no TensorFlow fork are in
+[docs/NVIDIA.md](docs/NVIDIA.md).
+
+For serving, `knee-mri export --checkpoint best.pt --out model.onnx --verify`
+writes a dynamic-batch ONNX graph, prints the matching `trtexec` command and
+checks it against ONNX Runtime (max logit difference ~1e-5).
+
+Measured here, not estimated: 700 studies at 80 px train at 10.4 studies/s on
+four CPU cores with two loader workers, and a two-rank gloo run of the same
+cache reaches 7.4 studies/s on the 168-study demo split. The GPU numbers in
+`docs/SCALING.md` are planning figures to confirm with `knee-mri bench`.
 
 ## CLI
 
@@ -147,12 +248,16 @@ own preprocessing.
 | `knee-mri synth` | generate phantom studies with labels, splits and slice masks |
 | `knee-mri convert` | DICOM tree → canonical NIfTI layout |
 | `knee-mri prepare` | normalise / resample / slice-sample into the `uint8` cache |
-| `knee-mri train` | fit the model, early stop on validation macro AUC |
+| `knee-mri train` | fit one model, early stop on validation macro AUC |
+| `knee-mri cv` | k-fold training, out-of-fold thresholds, ensembled submission |
 | `knee-mri evaluate` | per-finding metrics for a checkpoint and split |
 | `knee-mri predict` | score studies, write `submission.csv`, optional explanations |
 | `knee-mri demo` | the whole pipeline in one command |
 | `knee-mri serve` | FastAPI demo UI on port 12000 |
 | `knee-mri info` | summarise a dataset or cache |
+| `knee-mri doctor` | hardware, precision and cache readiness |
+| `knee-mri export` | ONNX / TorchScript export, with an optional parity check |
+| `knee-mri bench` | studies/s and peak memory for a configuration |
 
 `knee-mri <command> --help` documents every flag.
 
@@ -209,17 +314,18 @@ make test        # ~60 s on CPU, no network, no competition data
 * Metrics come from phantoms. They show the pipeline learns the injected
   patterns; they say nothing about real knee MRI.
 * No 3-D context, no registration between sequences, one volume per sequence.
-* Thresholds are tuned on a single validation split and will be optimistic.
+* `train` tunes thresholds on a single validation split, which is optimistic.
+  `cv` tunes them out-of-fold; use it for anything you intend to report.
 * Attention and Grad-CAM are debugging aids, not lesion segmentation.
-* The model is small on purpose. Swapping in a pretrained backbone is the
-  obvious next step (see the roadmap in [docs/MODEL.md](docs/MODEL.md)).
+* The demo model is small on purpose. Pretrained backbones are wired up
+  (`model.backbone`), but no configuration of this repo has been trained on
+  real studies yet.
 
 ## Good first issues
 
-- Add a pretrained 2-D backbone behind `model.backbone` and compare it on the
-  phantom benchmark.
-- Multi-seed ensembling and intensity-jitter test-time augmentation.
-- Cross-validation with out-of-fold threshold selection.
+- Compare every pretrained backbone on a real dataset and publish the table.
+- Multi-seed ensembling on top of the fold ensemble, plus geometric TTA.
+- A 3-D encoder over the attention-pooled slice features.
 - A `knee-mri audit` command that flags studies with missing sequences, tiny
   slice counts or extreme intensity ranges before training.
 - DICOM series classification for scanner-specific descriptions (see

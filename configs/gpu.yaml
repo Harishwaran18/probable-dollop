@@ -1,0 +1,54 @@
+# Real-data recipe: a pretrained backbone, AMP and heavier augmentation.
+#
+# Tuned for a single 16 GB GPU (Kaggle P100/T4, Colab T4, one A10) and for the
+# full DICOM dataset after `knee-mri convert` + `knee-mri prepare --image-size 192`.
+# Expect roughly 6-10 minutes per epoch for ~4,400 studies with efficientnet_b0.
+seed: 1337
+
+data:
+  root: data/real
+  cache_dir: data/real_cache
+  image_size: 192
+  num_slices: 16
+  num_workers: -1        # one loader worker per core
+  prefetch_factor: 4
+  augment: true
+  hflip: 0.0
+  intensity_jitter: 0.15
+  noise_sigma: 0.02
+  rotation: 12.0
+  scale: 0.12
+  translate: 0.06
+  slice_dropout: 0.30
+  seq_dropout: 0.15
+
+model:
+  backbone: efficientnet_b0
+  pretrained: true
+  dropout: 0.25
+  sequence_embedding: true
+  width: 32
+  freeze_epochs: 1
+
+train:
+  epochs: 25
+  batch_size: 4
+  accum_steps: 2
+  lr: 2.0e-4
+  weight_decay: 0.01
+  warmup_epochs: 1
+  loss: asymmetric
+  asl_gamma_neg: 4.0
+  asl_gamma_pos: 0.0
+  asl_clip: 0.05
+  aux_slice_weight: 0.15
+  grad_clip: 5.0
+  early_stop_patience: 6
+  device: auto
+  amp: true
+  amp_dtype: auto        # bf16 on Ampere+, fp16 + scaler on P100/T4
+  channels_last: true
+  compile: false         # flip on for ~10-20% extra once the run is stable
+  save_every: 1
+  tta: 3
+  out_dir: runs/gpu

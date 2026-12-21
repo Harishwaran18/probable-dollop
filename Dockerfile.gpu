@@ -1,0 +1,30 @@
+# GPU image for training on the real dataset.
+#
+#   docker build -t knee-mri:gpu .
+#   docker run --gpus all -it --rm \
+#     -v "$PWD/data:/app/data" -v "$PWD/runs:/app/runs" knee-mri:gpu \
+#     train --config configs/gpu.yaml --cache data/real_cache --out runs/gpu
+#
+# Multi-GPU: add `--shm-size=8g` and run the torchrun form from docs/SCALING.md.
+FROM pytorch/pytorch:2.5.1-cuda12.4-cudnn9-runtime
+
+ENV PYTHONUNBUFFERED=1 \
+    PIP_NO_CACHE_DIR=1 \
+    KNEE_MRI_DEVICE=cuda
+
+WORKDIR /app
+
+COPY pyproject.toml README.md ./
+COPY src ./src
+COPY configs ./configs
+COPY scripts ./scripts
+
+RUN pip install --upgrade pip \
+ && pip install -e ".[app,backbones]" \
+ && python -c "import torch, torchvision; print('torch', torch.__version__, 'cuda', torch.cuda.is_available())"
+
+# Data and run directories are meant to be mounted, not baked in.
+VOLUME ["/app/data", "/app/runs"]
+
+ENTRYPOINT ["knee-mri"]
+CMD ["doctor"]
