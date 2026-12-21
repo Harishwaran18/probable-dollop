@@ -1,3 +1,5 @@
+import re
+
 import pytest
 from fastapi.testclient import TestClient
 
@@ -16,6 +18,15 @@ def test_index_page(client):
     assert response.status_code == 200
     assert "knee-mri" in response.text
     assert "synthetic phantoms" in response.text
+
+
+def test_page_ids_referenced_by_script_exist(client):
+    """The template and its inline script only talk through element ids."""
+    html = client.get("/").text
+    referenced = set(re.findall(r'el\("([\w-]+)"\)', html))
+    declared = set(re.findall(r'id="([\w-]+)"', html))
+    assert referenced, "expected the page script to look up elements"
+    assert referenced <= declared, f"script refers to missing ids: {sorted(referenced - declared)}"
 
 
 def test_health_and_model(client):

@@ -4,366 +4,765 @@
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
 <title>knee-mri · multi-label MRI reading</title>
+<meta name="description" content="Research prototype that scores twelve knee MRI findings from a multi-sequence study." />
+<link rel="preconnect" href="https://fonts.googleapis.com" />
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+<link href="https://fonts.googleapis.com/css2?family=Newsreader:ital,opsz,wght@0,6..72,400;0,6..72,500;1,6..72,400&family=Instrument+Sans:wght@400;500;600&family=IBM+Plex+Mono:wght@400;500&display=swap" rel="stylesheet" />
 <style>
+  /* ------------------------------------------------------------------ tokens */
   :root {
-    --bg: #080b10;
-    --panel: #0f1620;
-    --panel-2: #0b111a;
-    --line: #1d2836;
-    --line-soft: #16202c;
-    --text: #e6edf3;
-    --muted: #8b98a9;
-    --accent: #38bdf8;
-    --accent-2: #2dd4bf;
-    --good: #34d399;
-    --warn: #fbbf24;
-    --bad: #f87171;
-    --radius: 14px;
-    --mono: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, monospace;
+    --ink: #0a0c0e;
+    --ink-2: #0e1114;
+    --ink-3: #14181c;
+    --ink-4: #191e23;
+    --line: #1f242a;
+    --line-2: #2a3037;
+    --bone: #eae7e0;
+    --bone-2: #b3afa6;
+    --muted: #8d8a82;
+    --teal: #63b3a1;
+    --teal-dim: #2f5d55;
+    --amber: #d8a45b;
+    --red: #c9645c;
+    --serif: "Newsreader", ui-serif, Georgia, "Times New Roman", serif;
+    --sans: "Instrument Sans", ui-sans-serif, -apple-system, "Segoe UI", system-ui, sans-serif;
+    --mono: "IBM Plex Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    --r: 10px;
+    --shadow: 0 1px 0 rgba(255, 255, 255, 0.03) inset, 0 18px 40px -32px rgba(0, 0, 0, 0.9);
+    --ease: cubic-bezier(0.22, 0.61, 0.36, 1);
   }
   * { box-sizing: border-box; }
-  html, body { height: 100%; }
+  html { -webkit-text-size-adjust: 100%; }
   body {
     margin: 0;
+    min-height: 100vh;
     background:
-      radial-gradient(1200px 600px at 80% -10%, rgba(56, 189, 248, 0.10), transparent 60%),
-      radial-gradient(900px 500px at -10% 110%, rgba(45, 212, 191, 0.08), transparent 55%),
-      var(--bg);
-    color: var(--text);
-    font: 15px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, Roboto, sans-serif;
+      radial-gradient(1100px 520px at 78% -12%, rgba(99, 179, 161, 0.07), transparent 62%),
+      radial-gradient(900px 460px at -8% 108%, rgba(216, 164, 91, 0.05), transparent 58%),
+      var(--ink);
+    color: var(--bone);
+    font: 15px/1.55 var(--sans);
     -webkit-font-smoothing: antialiased;
   }
-  a { color: var(--accent); }
+  h1, h2, h3, p, dl, dd, dt { margin: 0; }
+  button { font: inherit; color: inherit; }
+  ::selection { background: rgba(99, 179, 161, 0.28); }
+  :focus-visible { outline: 2px solid var(--teal); outline-offset: 2px; border-radius: 4px; }
+  .skip {
+    position: absolute; left: -999px; top: 8px; z-index: 50;
+    background: var(--ink-3); border: 1px solid var(--line-2); color: var(--bone);
+    padding: 8px 12px; border-radius: 8px; font-size: 13px;
+  }
+  .skip:focus { left: 12px; }
 
-  /* ---------------------------------------------------------------- top bar */
+  /* ----------------------------------------------------------------- top bar */
   .topbar {
-    display: flex; align-items: center; justify-content: space-between; gap: 16px;
-    padding: 14px 22px;
+    display: flex; align-items: center; justify-content: space-between; gap: 18px;
+    padding: 12px 26px;
     border-bottom: 1px solid var(--line);
-    background: rgba(9, 13, 19, 0.82);
-    backdrop-filter: blur(10px);
-    position: sticky; top: 0; z-index: 10;
+    background: rgba(10, 12, 14, 0.82);
+    backdrop-filter: blur(14px) saturate(120%);
+    position: sticky; top: 0; z-index: 20;
   }
-  .brand { display: flex; align-items: baseline; gap: 10px; font-weight: 650; letter-spacing: -0.01em; }
-  .brand .logo { color: var(--accent); font-size: 18px; }
-  .brand .sub { color: var(--muted); font-weight: 400; font-size: 13px; }
-  .ver { font: 11px/1 var(--mono); color: var(--muted); border: 1px solid var(--line);
-         padding: 4px 6px; border-radius: 6px; }
-  .chips { display: flex; gap: 8px; flex-wrap: wrap; justify-content: flex-end; }
-  .chip {
-    font: 12px/1 var(--mono); color: var(--muted);
-    border: 1px solid var(--line); background: var(--panel-2);
-    padding: 6px 9px; border-radius: 999px;
+  .brand { display: flex; align-items: center; gap: 12px; min-width: 0; }
+  .mark { width: 26px; height: 26px; flex: none; color: var(--teal); }
+  .brand-text { display: flex; align-items: baseline; gap: 10px; min-width: 0; }
+  .brand .name { font-weight: 600; font-size: 15px; letter-spacing: -0.005em; }
+  .brand .sub {
+    font-size: 12.5px; color: var(--muted); white-space: nowrap;
+    overflow: hidden; text-overflow: ellipsis;
   }
-  .chip.ok { color: var(--good); border-color: rgba(52, 211, 153, 0.35); }
-  .chip.warn { color: var(--warn); border-color: rgba(251, 191, 36, 0.35); }
+  .topbar-right { display: flex; align-items: center; gap: 8px; flex: none; }
+  .badge {
+    font: 11px/1 var(--mono); letter-spacing: 0.02em; color: var(--bone-2);
+    border: 1px solid var(--line-2); border-radius: 999px; padding: 5px 9px;
+    background: var(--ink-2); white-space: nowrap;
+  }
+  .badge-caution { color: var(--amber); border-color: rgba(216, 164, 91, 0.34); }
 
   /* ------------------------------------------------------------------ layout */
-  .layout {
-    display: grid;
-    grid-template-columns: 290px minmax(0, 1fr);
-    gap: 18px;
-    padding: 18px 22px 40px;
-    max-width: 1500px; margin: 0 auto;
-    align-items: start;
+  .shell {
+    display: grid; grid-template-columns: 292px minmax(0, 1fr);
+    gap: 26px; align-items: start;
+    max-width: 1560px; margin: 0 auto; padding: 22px 26px 56px;
   }
-  .sidebar { display: flex; flex-direction: column; gap: 14px; position: sticky; top: 74px; }
-  .panel {
-    background: linear-gradient(180deg, var(--panel), var(--panel-2));
-    border: 1px solid var(--line); border-radius: var(--radius);
-    padding: 14px;
+  .rail {
+    position: sticky; top: 78px;
+    display: flex; flex-direction: column; gap: 20px;
+    max-height: calc(100vh - 96px); overflow-y: auto; padding-right: 2px;
   }
-  .panel-title {
-    display: flex; align-items: center; justify-content: space-between;
-    font: 600 11px/1 var(--mono); letter-spacing: 0.10em; text-transform: uppercase;
-    color: var(--muted); margin-bottom: 10px;
+  .rail-block { border-top: 1px solid var(--line); padding-top: 14px; }
+  .rail-block:first-child { border-top: 0; padding-top: 0; }
+  .rail-head { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; }
+  .rail-title {
+    font: 500 10.5px/1 var(--mono); letter-spacing: 0.16em; text-transform: uppercase;
+    color: var(--muted);
   }
-  input[type="search"], input[type="text"] {
-    width: 100%; background: #070c12; color: var(--text);
-    border: 1px solid var(--line); border-radius: 9px;
-    padding: 9px 11px; font: 13px/1.3 inherit; outline: none;
-  }
-  input[type="search"]:focus { border-color: rgba(56, 189, 248, 0.5); }
+  .rail-count { font: 11px/1 var(--mono); color: var(--bone-2); font-variant-numeric: tabular-nums; }
 
-  .study-list { margin-top: 10px; max-height: 46vh; overflow-y: auto; display: flex; flex-direction: column; gap: 3px; }
+  .facts { display: grid; gap: 7px; margin-top: 12px; }
+  .fact { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; }
+  .fact dt { font-size: 12px; color: var(--muted); }
+  .fact dd {
+    font: 12px/1.4 var(--mono); color: var(--bone-2);
+    font-variant-numeric: tabular-nums; text-align: right;
+  }
+  .fact dd em { font-style: normal; color: var(--teal); }
+
+  /* ------------------------------------------------------------- study list */
+  .search {
+    width: 100%; margin-top: 11px;
+    background: var(--ink); color: var(--bone);
+    border: 1px solid var(--line-2); border-radius: 8px;
+    padding: 8px 10px 8px 30px; font: 12.5px/1.3 var(--sans);
+    outline: none; transition: border-color 0.15s var(--ease);
+    background-image: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='14' height='14' viewBox='0 0 24 24' fill='none' stroke='%238d8a82' stroke-width='2'><circle cx='11' cy='11' r='7'/><path d='M20 20l-3.6-3.6'/></svg>");
+    background-repeat: no-repeat; background-position: 9px 50%;
+  }
+  .search:focus { border-color: var(--teal-dim); }
+  .search::placeholder { color: var(--muted); }
+
+  .study-list {
+    margin-top: 9px; max-height: min(46vh, 460px); overflow-y: auto;
+    display: flex; flex-direction: column; gap: 1px;
+    scrollbar-width: thin; scrollbar-color: var(--line-2) transparent;
+  }
+  .study-list::-webkit-scrollbar { width: 8px; }
+  .study-list::-webkit-scrollbar-thumb { background: var(--line-2); border-radius: 4px; }
   .study-item {
-    display: flex; align-items: center; justify-content: space-between; gap: 8px;
-    padding: 8px 10px; border-radius: 8px; cursor: pointer;
-    font: 12.5px/1.2 var(--mono); color: #c3ced9;
-    border: 1px solid transparent;
+    display: flex; align-items: center; justify-content: space-between; gap: 10px;
+    width: 100%; text-align: left; background: none; border: 0; cursor: pointer;
+    padding: 7px 8px 7px 10px; border-radius: 6px;
+    border-left: 2px solid transparent;
+    font: 12.5px/1.3 var(--mono); color: var(--bone-2);
+    transition: background 0.12s var(--ease), color 0.12s var(--ease), border-color 0.12s var(--ease);
   }
-  .study-item:hover { background: #121b26; }
-  .study-item.active { background: rgba(56, 189, 248, 0.12); border-color: rgba(56, 189, 248, 0.35); color: #eaf6ff; }
-  .split { font-size: 10px; text-transform: uppercase; letter-spacing: 0.08em; color: var(--muted); }
-  .split.test { color: var(--accent-2); }
-
-  .dropzone {
-    display: flex; align-items: center; justify-content: center; text-align: center;
-    border: 1.5px dashed #263547; border-radius: 11px; padding: 18px 12px;
-    color: var(--muted); font-size: 12.5px; cursor: pointer; transition: border-color .15s, color .15s;
+  .study-item:hover { background: var(--ink-3); color: var(--bone); }
+  .study-item[aria-selected="true"] {
+    background: var(--ink-4); color: var(--bone); border-left-color: var(--teal);
   }
-  .dropzone:hover, .dropzone.drag { border-color: var(--accent); color: var(--text); }
-  .hint { color: #6b7a8c; font-size: 11.5px; line-height: 1.45; margin: 10px 2px 0; }
-
-  /* ----------------------------------------------------------------- content */
-  .content { min-height: 60vh; }
-  .empty {
-    border: 1px dashed var(--line); border-radius: var(--radius);
-    padding: 48px 24px; text-align: center; color: var(--muted);
+  .study-item .split {
+    font-size: 9px; letter-spacing: 0.12em; text-transform: uppercase;
+    color: var(--muted); border: 1px solid var(--line-2); border-radius: 3px;
+    padding: 2px 4px; flex: none;
   }
-  .study-head { display: flex; align-items: flex-end; justify-content: space-between; gap: 14px; margin-bottom: 14px; flex-wrap: wrap; }
-  .study-head h1 { font-size: 22px; margin: 0; letter-spacing: -0.02em; font-family: var(--mono); font-weight: 600; }
-  .study-head .meta { color: var(--muted); font-size: 12.5px; font-family: var(--mono); }
+  .study-item .split.test { color: var(--teal); border-color: var(--teal-dim); }
+  .list-empty { padding: 14px 4px; color: var(--muted); font-size: 12.5px; }
+  .rail-foot {
+    margin-top: 9px; padding-top: 9px; border-top: 1px solid var(--line);
+    font: 11px/1.4 var(--mono); color: var(--muted); display: flex; justify-content: space-between;
+  }
+  kbd {
+    font: 10px/1 var(--mono); color: var(--bone-2); background: var(--ink-3);
+    border: 1px solid var(--line-2); border-bottom-width: 2px; border-radius: 4px; padding: 2px 4px;
+  }
 
-  .grid-2 { display: grid; grid-template-columns: minmax(0, 1.05fr) minmax(0, 1fr); gap: 16px; }
-  @media (max-width: 1150px) { .grid-2 { grid-template-columns: 1fr; } }
+  /* ------------------------------------------------------------------ upload */
+  .drop {
+    display: flex; flex-direction: column; align-items: center; gap: 6px; text-align: center;
+    margin-top: 11px; padding: 18px 12px;
+    border: 1px dashed var(--line-2); border-radius: 10px;
+    background: var(--ink-2); cursor: pointer;
+    transition: border-color 0.15s var(--ease), background 0.15s var(--ease);
+  }
+  .drop:hover, .drop.drag { border-color: var(--teal-dim); background: var(--ink-3); }
+  .drop svg { color: var(--muted); }
+  .drop strong { font-size: 12.5px; font-weight: 500; color: var(--bone); }
+  .drop span { font-size: 11.5px; color: var(--muted); }
+  .fine { margin-top: 9px; font-size: 11.5px; line-height: 1.5; color: var(--muted); }
 
+  /* ------------------------------------------------------------------- cards */
   .card {
-    background: linear-gradient(180deg, var(--panel), var(--panel-2));
-    border: 1px solid var(--line); border-radius: var(--radius); padding: 16px;
+    background: linear-gradient(180deg, var(--ink-2), var(--ink));
+    border: 1px solid var(--line); border-radius: var(--r);
+    box-shadow: var(--shadow);
   }
-  .card h2 {
-    font: 600 11px/1 var(--mono); letter-spacing: 0.10em; text-transform: uppercase;
-    color: var(--muted); margin: 0 0 14px;
+  .card-head {
+    display: flex; align-items: baseline; justify-content: space-between; gap: 12px;
+    padding: 13px 16px 12px; border-bottom: 1px solid var(--line);
+  }
+  .card-title {
+    font: 500 10.5px/1 var(--mono); letter-spacing: 0.16em; text-transform: uppercase; color: var(--bone-2);
+  }
+  .card-note { font-size: 11.5px; color: var(--muted); }
+
+  /* ------------------------------------------------------------- report head */
+  .report-head {
+    display: flex; align-items: flex-end; justify-content: space-between; gap: 22px;
+    flex-wrap: wrap; padding-bottom: 16px; margin-bottom: 18px;
+    border-bottom: 1px solid var(--line);
+  }
+  .eyebrow {
+    font: 500 10px/1 var(--mono); letter-spacing: 0.18em; text-transform: uppercase;
+    color: var(--muted); margin-bottom: 8px;
+  }
+  .report-head h1 {
+    font-family: var(--serif); font-weight: 400; font-size: clamp(26px, 3.2vw, 34px);
+    letter-spacing: -0.015em; line-height: 1.1;
+  }
+  .report-head h1 .tag {
+    font: 10px/1 var(--mono); letter-spacing: 0.12em; text-transform: uppercase;
+    color: var(--teal); border: 1px solid var(--teal-dim); border-radius: 3px;
+    padding: 3px 5px; vertical-align: 8px; margin-left: 10px;
+  }
+  .report-meta { display: flex; gap: 26px; flex-wrap: wrap; }
+  .report-meta div { display: grid; gap: 5px; }
+  .report-meta dt {
+    font: 500 9.5px/1 var(--mono); letter-spacing: 0.14em; text-transform: uppercase; color: var(--muted);
+  }
+  .report-meta dd { font: 14px/1 var(--mono); color: var(--bone); font-variant-numeric: tabular-nums; }
+  .report-meta dd em { font-style: normal; color: var(--teal); }
+  .report-side { display: flex; align-items: flex-end; gap: 24px; flex-wrap: wrap; }
+  .report-actions { display: flex; gap: 6px; }
+  .ghost {
+    font: 11px/1 var(--mono); letter-spacing: 0.04em; color: var(--bone-2);
+    background: transparent; border: 1px solid var(--line-2); border-radius: 6px;
+    padding: 6px 9px; cursor: pointer; transition: border-color 0.14s var(--ease), color 0.14s var(--ease);
+  }
+  .ghost:hover { border-color: var(--teal-dim); color: var(--bone); }
+
+  .columns { display: grid; grid-template-columns: minmax(0, 0.95fr) minmax(0, 1fr); gap: 18px; align-items: start; }
+  @media (max-width: 1180px) { .columns { grid-template-columns: 1fr; } }
+
+  /* ---------------------------------------------------------------- findings */
+  .group {
+    display: flex; align-items: center; gap: 10px;
+    padding: 12px 16px 6px;
+    font: 500 9.5px/1 var(--mono); letter-spacing: 0.14em; text-transform: uppercase; color: var(--muted);
+  }
+  .group .rule { flex: 1; height: 1px; background: var(--line); }
+  .group .n { color: var(--bone-2); font-variant-numeric: tabular-nums; }
+  .group.positive .n { color: var(--teal); }
+  .rows { padding: 0 8px 6px; }
+
+  .row {
+    display: grid; grid-template-columns: minmax(0, 1.25fr) minmax(90px, 1.5fr) 52px 12px;
+    align-items: center; gap: 12px; width: 100%;
+    padding: 8px; border: 0; border-radius: 6px; background: none;
+    cursor: pointer; text-align: left;
+    transition: background 0.12s var(--ease);
+    animation: rise 0.4s var(--ease) both;
+    animation-delay: calc(var(--i, 0) * 22ms);
+  }
+  .row:hover { background: var(--ink-3); }
+  .row[aria-pressed="true"] { background: var(--ink-4); }
+  .row[aria-pressed="true"] .row-title { color: #fff; }
+  .row[aria-pressed="true"] .row-code::after { content: " · shown"; color: var(--teal); }
+  .row-name { min-width: 0; display: grid; gap: 2px; }
+  .row-title {
+    font-size: 13.5px; color: var(--bone); white-space: nowrap;
+    overflow: hidden; text-overflow: ellipsis;
+  }
+  .row-code { font: 10px/1.3 var(--mono); color: var(--muted); letter-spacing: 0.02em; }
+
+  .scale { position: relative; height: 14px; display: flex; align-items: center; }
+  .scale-track {
+    position: relative; width: 100%; height: 5px; border-radius: 999px;
+    background: var(--ink-4); overflow: hidden;
+  }
+  .scale-fill { position: absolute; inset: 0 auto 0 0; border-radius: 999px; background: #3a424a; }
+  .row.positive .scale-fill { background: linear-gradient(90deg, var(--teal-dim), var(--teal)); }
+  .scale-mark { position: absolute; top: 0; bottom: 0; width: 1px; background: var(--amber); opacity: 0.85; }
+  .scale-mark::before {
+    content: ""; position: absolute; top: -3px; left: -1px; width: 3px; height: 3px;
+    background: var(--amber); border-radius: 50%;
+  }
+  .row-value {
+    font: 12.5px/1 var(--mono); color: var(--bone-2); text-align: right;
+    font-variant-numeric: tabular-nums;
+  }
+  .row.positive .row-value { color: var(--bone); }
+  .row-flag { width: 6px; height: 6px; border-radius: 50%; background: var(--line-2); justify-self: center; }
+  .row.positive .row-flag { background: var(--teal); box-shadow: 0 0 0 3px rgba(99, 179, 161, 0.12); }
+
+  .scale-legend {
+    display: flex; align-items: center; gap: 18px; flex-wrap: wrap;
+    padding: 12px 16px 14px; border-top: 1px solid var(--line);
+    font-size: 11.5px; color: var(--muted);
+  }
+  .scale-legend span { display: inline-flex; align-items: center; gap: 7px; }
+  .key-mark { width: 1px; height: 11px; background: var(--amber); display: inline-block; }
+  .key-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--teal); display: inline-block; }
+  .key-fill {
+    width: 22px; height: 5px; border-radius: 999px; display: inline-block;
+    background: linear-gradient(90deg, var(--teal-dim), var(--teal));
   }
 
-  .finding { display: grid; grid-template-columns: 168px minmax(0, 1fr) 54px 16px; gap: 10px; align-items: center; padding: 7px 6px; border-radius: 8px; }
-  .finding:hover { background: #111a25; cursor: pointer; }
-  .finding .name { font-size: 13px; color: #dbe5ee; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-  .finding .group { font: 10px/1 var(--mono); color: #64748b; text-transform: uppercase; letter-spacing: .06em; }
-  .track { position: relative; height: 8px; border-radius: 999px; background: #0a1119; border: 1px solid var(--line-soft); overflow: hidden; }
-  .fill { position: absolute; inset: 0 auto 0 0; border-radius: 999px; background: linear-gradient(90deg, #1d4ed8, var(--accent) 60%, var(--accent-2)); }
-  .tick { position: absolute; top: -3px; bottom: -3px; width: 2px; background: rgba(251, 191, 36, 0.85); }
-  .prob { font: 12px/1 var(--mono); color: #b9c6d3; text-align: right; }
-  .dot { width: 8px; height: 8px; border-radius: 50%; background: #334155; justify-self: center; }
-  .dot.on { background: var(--good); box-shadow: 0 0 10px rgba(52, 211, 153, 0.7); }
+  /* ----------------------------------------------------------------- imagery */
+  .figure { padding: 14px 16px 0; }
+  .figure:last-child { padding-bottom: 16px; }
+  .figure-head {
+    display: flex; align-items: baseline; justify-content: space-between; gap: 12px;
+    padding-bottom: 8px;
+  }
+  .figure-title {
+    font: 500 10px/1 var(--mono); letter-spacing: 0.14em; text-transform: uppercase; color: var(--bone-2);
+  }
+  .figure-meta { font: 11px/1 var(--mono); color: var(--muted); font-variant-numeric: tabular-nums; }
+  .frame { border: 1px solid var(--line-2); border-radius: 6px; overflow: hidden; background: #fff; }
+  .figure img { display: block; width: 100%; height: auto; }
+  .cam-empty {
+    padding: 26px 16px; text-align: center; color: var(--muted); font-size: 12.5px;
+    border: 1px dashed var(--line-2); border-radius: 6px;
+  }
 
-  .legend { display: flex; gap: 16px; color: #6b7a8c; font-size: 11.5px; margin-top: 12px; flex-wrap: wrap; }
-  .legend i { display: inline-block; width: 10px; height: 3px; border-radius: 2px; background: rgba(251, 191, 36, 0.85); margin-right: 6px; vertical-align: middle; }
+  /* -------------------------------------------------------- states & notices */
+  .empty {
+    display: grid; gap: 10px; justify-items: center; text-align: center;
+    padding: 72px 24px; color: var(--muted);
+    border: 1px dashed var(--line-2); border-radius: var(--r);
+  }
+  .empty strong { font-family: var(--serif); font-weight: 400; font-size: 20px; color: var(--bone-2); }
+  .notice {
+    display: flex; gap: 10px; align-items: flex-start;
+    border: 1px solid rgba(216, 164, 91, 0.3);
+    background: rgba(216, 164, 91, 0.07);
+    color: #e8cf9f; border-radius: 8px; padding: 10px 12px; font-size: 12.5px;
+    margin-bottom: 14px;
+  }
+  .notice.error {
+    border-color: rgba(201, 100, 92, 0.38);
+    background: rgba(201, 100, 92, 0.09); color: #e3a9a4;
+  }
+  .notice svg { flex: none; margin-top: 1px; }
 
-  .explain-img { width: 100%; border-radius: 10px; border: 1px solid var(--line-soft); background: #060a0f; display: block; }
-  .seq-block + .seq-block { margin-top: 14px; }
-  .seq-title { display: flex; align-items: center; justify-content: space-between; font: 11px/1 var(--mono); text-transform: uppercase; letter-spacing: .08em; color: var(--muted); margin-bottom: 8px; }
-
-  .skeleton { height: 14px; border-radius: 6px; background: linear-gradient(90deg, #0e1621, #16212e, #0e1621); background-size: 200% 100%; animation: shimmer 1.2s infinite; }
-  @keyframes shimmer { 0% { background-position: 200% 0; } 100% { background-position: -200% 0; } }
-
-  .notice { border: 1px solid rgba(251, 191, 36, 0.3); background: rgba(251, 191, 36, 0.07); color: #f6d98a; border-radius: 10px; padding: 10px 12px; font-size: 12.5px; margin-bottom: 14px; }
-  .error { border-color: rgba(248, 113, 113, 0.4); background: rgba(248, 113, 113, 0.08); color: #fca5a5; }
-  footer { max-width: 1500px; margin: 0 auto; padding: 0 22px 30px; color: #5c6a7a; font-size: 11.5px; line-height: 1.6; }
-  .spin { width: 13px; height: 13px; border: 2px solid rgba(255,255,255,.2); border-top-color: var(--accent); border-radius: 50%; display: inline-block; animation: spin .8s linear infinite; vertical-align: -2px; }
+  .skeleton { height: 12px; border-radius: 4px; background: var(--ink-3); animation: pulse 1.6s ease-in-out infinite; }
+  .skeleton.wide { width: 100%; } .skeleton.mid { width: 64%; } .skeleton.short { width: 38%; }
+  .spin {
+    width: 12px; height: 12px; border: 1.5px solid var(--line-2); border-top-color: var(--teal);
+    border-radius: 50%; display: inline-block; animation: spin 0.8s linear infinite;
+  }
   @keyframes spin { to { transform: rotate(360deg); } }
+  @keyframes pulse { 0%, 100% { opacity: 0.55; } 50% { opacity: 1; } }
+  @keyframes rise { from { opacity: 0; transform: translateY(5px); } to { opacity: 1; transform: none; } }
+  @media (prefers-reduced-motion: reduce) {
+    * { animation-duration: 0.001ms !important; animation-iteration-count: 1 !important; transition-duration: 0.001ms !important; }
+  }
+
+  /* --------------------------------------------------------------- footer */
+  .disclaimer {
+    max-width: 1560px; margin: 0 auto; padding: 16px 26px 34px;
+    font-size: 11.5px; line-height: 1.65; color: var(--muted);
+    border-top: 1px solid var(--line);
+  }
+  .disclaimer b { color: var(--bone-2); font-weight: 500; }
+
+  /* ------------------------------------------------------------- responsive */
+  @media (max-width: 1000px) {
+    .shell { grid-template-columns: 1fr; gap: 20px; padding: 18px 18px 40px; }
+    .rail { position: static; max-height: none; overflow: visible; }
+    .study-list { max-height: 34vh; }
+    .report-head { gap: 14px; }
+  }
+  @media (max-width: 560px) {
+    .topbar { padding: 10px 14px; }
+    .brand .sub { display: none; }
+    .report-meta { gap: 18px; }
+    .row { grid-template-columns: minmax(0, 1fr) 72px 46px 10px; gap: 8px; }
+  }
+
+  /* ------------------------------------------------------------------ print */
+  @media print {
+    body { background: #fff; color: #111; }
+    .topbar, .rail, .disclaimer, .skip { display: none; }
+    .shell { display: block; max-width: none; padding: 0; }
+    .card { border-color: #ddd; box-shadow: none; background: #fff; }
+    .report-head h1 { color: #111; }
+    .columns { grid-template-columns: 1fr; }
+    .row-value, .row-title, .row-code, .group, .card-title, .figure-title, .figure-meta { color: #333; }
+  }
 </style>
 </head>
 <body>
+<a class="skip" href="#main">Skip to report</a>
+
 <header class="topbar">
   <div class="brand">
-    <span class="logo">◈</span> knee-mri
-    <span class="sub">multi-label knee MRI reading</span>
-    <span class="ver">v{{ version }}</span>
+    <svg class="mark" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.3" aria-hidden="true">
+      <circle cx="12" cy="12" r="8.4" opacity="0.55" />
+      <circle cx="12" cy="12" r="3.2" />
+      <path d="M12 1.6v4.2M12 18.2v4.2M1.6 12h4.2M18.2 12h4.2" opacity="0.8" />
+    </svg>
+    <div class="brand-text">
+      <span class="name">knee-mri</span>
+      <span class="sub">multi-label knee MRI reading</span>
+    </div>
   </div>
-  <div class="chips">
-    <span class="chip">12 findings</span>
-    <span class="chip">{{ parameters }} params</span>
-    {% if metrics %}
-    <span class="chip ok">{{ metrics.split }} macro AUC {{ '%.3f'|format(metrics.macro_auc) }}</span>
-    {% endif %}
-    <span class="chip warn">synthetic phantoms</span>
+  <div class="topbar-right">
+    <span class="badge badge-caution">synthetic phantoms</span>
+    <span class="badge">v{{ version }}</span>
   </div>
 </header>
 
-<div class="layout">
-  <aside class="sidebar">
-    <div class="panel">
-      <div class="panel-title">Studies <span id="studyCount">{{ num_studies }}</span></div>
-      <input type="search" id="search" placeholder="filter studies…" autocomplete="off" />
-      <div class="study-list" id="studyList"></div>
-    </div>
+<div class="shell">
+  <aside class="rail">
+    <section class="rail-block">
+      <div class="rail-head"><h2 class="rail-title">Model</h2></div>
+      <dl class="facts" id="modelFacts">
+        <div class="fact"><dt>Parameters</dt><dd>{{ parameters }}</dd></div>
+        <div class="fact"><dt>Findings</dt><dd>12</dd></div>
+        {% if metrics %}
+        <div class="fact"><dt>{{ metrics.split }} macro AUC</dt><dd><em>{{ '%.3f'|format(metrics.macro_auc) }}</em></dd></div>
+        <div class="fact"><dt>{{ metrics.split }} macro F1</dt><dd>{{ '%.3f'|format(metrics.macro_f1) }}</dd></div>
+        {% endif %}
+      </dl>
+    </section>
 
-    <div class="panel">
-      <div class="panel-title">Try your own</div>
-      <label class="dropzone" id="dropzone">
+    <section class="rail-block">
+      <div class="rail-head">
+        <h2 class="rail-title">Studies</h2>
+        <span class="rail-count" id="studyCount">{{ num_studies }}</span>
+      </div>
+      <input class="search" type="search" id="search" placeholder="Filter by study id" autocomplete="off" aria-label="Filter studies" />
+      <div class="study-list" id="studyList" role="listbox" aria-label="Studies"></div>
+      <div class="rail-foot"><span id="studyFoot"></span><span><kbd>↑</kbd> <kbd>↓</kbd></span></div>
+    </section>
+
+    <section class="rail-block">
+      <div class="rail-head"><h2 class="rail-title">Score your own</h2></div>
+      <label class="drop" id="dropzone">
         <input type="file" id="file" hidden accept=".nii,.nii.gz,.npy,.dcm,.zip" />
-        <span>drop a <b>.nii.gz</b> or DICOM <b>.zip</b><br /><small>or click to browse</small></span>
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true">
+          <path d="M12 16V4m0 0L7.5 8.5M12 4l4.5 4.5" />
+          <path d="M4 15v3.5A1.5 1.5 0 0 0 5.5 20h13a1.5 1.5 0 0 0 1.5-1.5V15" />
+        </svg>
+        <strong id="dropLabel">Drop a volume or click</strong>
+        <span>.nii.gz · .npy · DICOM .zip</span>
       </label>
-      <p class="hint">A single volume is scored as one sequence. Findings that need another plane will be less reliable.</p>
-    </div>
+      <p class="fine">One volume is scored as a single sequence. Findings that depend on another plane will be less reliable.</p>
+    </section>
   </aside>
 
-  <section class="content" id="content">
-    <div class="empty">Loading model and studies…</div>
-  </section>
+  <main class="main" id="main" aria-live="polite">
+    <div class="empty"><strong>Loading model and studies…</strong></div>
+  </main>
 </div>
 
-<footer>
+<footer class="disclaimer">
   Research prototype on <b>synthetic phantom</b> data — not a medical device, not for clinical use.
   Attention maps show which slices the model read; Grad-CAM shows where it looked. Neither is a validated lesion segmentation.
 </footer>
 
 <script>
-const state = { studies: [], active: null, filter: "", request: 0 };
+const state = { studies: [], total: 0, active: null, filter: "", request: 0, model: null, camLabel: null };
 
 const el = (id) => document.getElementById(id);
-const content = el("content");
+const main = el("main");
 
 function escapeHtml(text) {
   return String(text).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 }
 
+function titleCase(code) {
+  return String(code || "").replace(/_/g, " ").replace(/^\w/, (c) => c.toUpperCase());
+}
+
+const iconAlert = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M12 8v5M12 16.5v.5"/><circle cx="12" cy="12" r="9"/></svg>';
+
+/* ------------------------------------------------------------------- boot */
 async function boot() {
+  loadModelFacts();
   try {
     const response = await fetch("/api/studies");
+    if (!response.ok) throw new Error(response.statusText);
     const payload = await response.json();
     state.studies = payload.studies || [];
-    el("studyCount").textContent = payload.count ?? state.studies.length;
+    state.total = payload.count ?? state.studies.length;
+    el("studyCount").textContent = state.total;
     renderStudyList();
     if (state.studies.length) {
       selectStudy(state.studies[0].study_id);
     } else {
-      content.innerHTML = `<div class="empty">No prepared studies found. Run <code>knee-mri demo</code> and restart the app.</div>`;
+      main.innerHTML = '<div class="empty"><strong>No prepared studies</strong>' +
+        "<span>Run <code>knee-mri demo</code> to build a cache, then reload.</span></div>";
     }
   } catch (error) {
-    content.innerHTML = `<div class="empty">Could not reach the API: ${escapeHtml(error)}</div>`;
+    main.innerHTML = '<div class="notice error">' + iconAlert + "<span>Could not reach the API: " +
+      escapeHtml(error.message || error) + "</span></div>";
   }
 }
 
+async function loadModelFacts() {
+  try {
+    const response = await fetch("/api/model");
+    if (!response.ok) return;
+    const model = await response.json();
+    state.model = model;
+    const facts = [
+      ["Parameters", Number(model.parameters).toLocaleString("en-US")],
+      ["Input", model.image_size + " px · " + model.num_slices + " slices"],
+      ["Findings", String(model.labels.length)]
+    ];
+    if (model.metrics) {
+      facts.push([model.metrics.split + " macro AUC", { em: model.metrics.macro_auc.toFixed(3) }]);
+      facts.push([model.metrics.split + " macro F1", model.metrics.macro_f1.toFixed(3)]);
+    }
+    if (model.trained_epoch != null) facts.push(["Trained", "epoch " + model.trained_epoch]);
+    el("modelFacts").innerHTML = facts
+      .map(([term, value]) => {
+        const shown = value && value.em ? "<em>" + escapeHtml(value.em) + "</em>" : escapeHtml(value);
+        return '<div class="fact"><dt>' + escapeHtml(term) + "</dt><dd>" + shown + "</dd></div>";
+      })
+      .join("");
+  } catch (error) {
+    /* the rail facts are decoration; the report still works without them */
+  }
+}
+
+/* ------------------------------------------------------------- study list */
 function renderStudyList() {
   const list = el("studyList");
-  const query = state.filter.toLowerCase();
+  const query = state.filter.trim().toLowerCase();
   const items = state.studies.filter((study) => study.study_id.toLowerCase().includes(query));
-  list.innerHTML = items
-    .map(
-      (study) => `
-      <div class="study-item ${study.study_id === state.active ? "active" : ""}" data-id="${escapeHtml(study.study_id)}">
-        <span>${escapeHtml(study.study_id)}</span>
-        <span class="split ${study.split === "test" ? "test" : ""}">${escapeHtml(study.split || "")}</span>
-      </div>`
-    )
-    .join("");
-  list.querySelectorAll(".study-item").forEach((node) => {
-    node.addEventListener("click", () => selectStudy(node.dataset.id));
-  });
+
+  if (!items.length) {
+    list.innerHTML = '<div class="list-empty">No study matches “' + escapeHtml(state.filter) + '”.</div>';
+  } else {
+    list.innerHTML = items
+      .map(
+        (study) =>
+          '<button class="study-item" role="option" data-id="' + escapeHtml(study.study_id) + '"' +
+          ' aria-selected="' + (study.study_id === state.active) + '">' +
+          "<span>" + escapeHtml(study.study_id) + "</span>" +
+          '<span class="split ' + (study.split === "test" ? "test" : "") + '">' +
+          escapeHtml(study.split || "") + "</span></button>"
+      )
+      .join("");
+    list.querySelectorAll(".study-item").forEach((node) => {
+      node.addEventListener("click", () => selectStudy(node.dataset.id));
+    });
+  }
+  const shown = items.length;
+  el("studyFoot").textContent = query
+    ? shown + " of " + state.total
+    : shown < state.total
+      ? "first " + shown + " of " + state.total
+      : shown + " studies";
 }
 
+/* --------------------------------------------------------------- skeleton */
 function skeleton() {
-  return `
-    <div class="study-head"><h1><span class="spin"></span> scoring…</h1></div>
-    <div class="grid-2">
-      <div class="card">${Array.from({ length: 10 }, () => '<div class="skeleton" style="margin:10px 0"></div>').join("")}</div>
-      <div class="card">${Array.from({ length: 6 }, () => '<div class="skeleton" style="margin:12px 0"></div>').join("")}</div>
-    </div>`;
+  const bars = (n, cls) => Array.from({ length: n }, () =>
+    '<div class="skeleton ' + cls + '" style="margin:11px 0"></div>').join("");
+  return (
+    '<div class="report-head"><div><p class="eyebrow">Study</p>' +
+    '<h1><span class="spin"></span> scoring</h1></div></div>' +
+    '<div class="columns">' +
+    '<section class="card"><div class="card-head"><h2 class="card-title">Findings</h2></div>' +
+    '<div class="rows">' + bars(10, "wide") + "</div></section>" +
+    '<section class="card"><div class="card-head"><h2 class="card-title">Explainability</h2></div>' +
+    '<div class="figure">' + bars(6, "wide") + "</div></section>" +
+    "</div>"
+  );
 }
 
+/* --------------------------------------------------------------- selection */
 async function selectStudy(studyId) {
   state.active = studyId;
+  state.camLabel = null;
   renderStudyList();
   const token = ++state.request;
-  content.innerHTML = skeleton();
+  main.innerHTML = skeleton();
   try {
-    const response = await fetch(`/api/predict/${encodeURIComponent(studyId)}?explain=true`, { method: "POST" });
+    const response = await fetch("/api/predict/" + encodeURIComponent(studyId) + "?explain=true", { method: "POST" });
     if (!response.ok) throw new Error((await response.json()).detail || response.statusText);
     const payload = await response.json();
     if (token !== state.request) return;
     renderResult(payload);
   } catch (error) {
-    content.innerHTML = `<div class="notice error">Prediction failed: ${escapeHtml(error.message || error)}</div>`;
+    main.innerHTML = '<div class="notice error">' + iconAlert + "<span>Prediction failed: " +
+      escapeHtml(error.message || error) + "</span></div>";
   }
 }
 
-function findingRow(finding) {
-  const percent = Math.max(1, Math.min(100, finding.probability * 100));
-  return `
-    <div class="finding" data-label="${escapeHtml(finding.label)}" title="show Grad-CAM for ${escapeHtml(finding.name)}">
-      <div>
-        <div class="name">${escapeHtml(finding.name)}</div>
-        <div class="group">${escapeHtml(finding.label)}</div>
-      </div>
-      <div class="track">
-        <div class="fill" style="width:${percent}%"></div>
-        <div class="tick" style="left:${finding.threshold * 100}%"></div>
-      </div>
-      <div class="prob">${finding.probability.toFixed(3)}</div>
-      <div class="dot ${finding.positive ? "on" : ""}"></div>
-    </div>`;
+/* ------------------------------------------------------------------ report */
+function findingRow(finding, index) {
+  const percent = Math.max(1.5, Math.min(100, finding.probability * 100));
+  const threshold = Math.min(99, Math.max(1, finding.threshold * 100));
+  return (
+    '<button class="row ' + (finding.positive ? "positive" : "") + '" style="--i:' + index + '"' +
+    ' data-label="' + escapeHtml(finding.label) + '" aria-pressed="false"' +
+    ' aria-label="' + escapeHtml(finding.name) + ": probability " + finding.probability.toFixed(3) +
+    ", threshold " + finding.threshold.toFixed(2) + '"' +
+    ' title="probability ' + finding.probability.toFixed(3) + ' · threshold ' + finding.threshold.toFixed(2) + '">' +
+    '<span class="row-name"><span class="row-title">' + escapeHtml(finding.name) + "</span>" +
+    '<span class="row-code">' + escapeHtml(finding.label) + "</span></span>" +
+    '<span class="scale" aria-hidden="true"><span class="scale-track">' +
+    '<span class="scale-fill" style="width:' + percent + '%"></span></span>' +
+    '<span class="scale-mark" style="left:' + threshold + '%"></span></span>' +
+    '<span class="row-value">' + finding.probability.toFixed(3) + "</span>" +
+    '<span class="row-flag" aria-hidden="true"></span>' +
+    "</button>"
+  );
 }
 
 function renderResult(payload) {
+  state.payload = payload;
   const findings = payload.findings || [];
-  const positives = findings.filter((finding) => finding.positive).length;
-  const notes = (payload.notes || []).map((note) => `<div class="notice">${escapeHtml(note)}</div>`).join("");
+  const positive = findings.filter((finding) => finding.positive);
+  const negative = findings.filter((finding) => !finding.positive);
+  const notes = (payload.notes || [])
+    .map((note) => '<div class="notice">' + iconAlert + "<span>" + escapeHtml(note) + "</span></div>")
+    .join("");
   const images = payload.images || [];
+  const study = state.studies.find((item) => item.study_id === payload.study_id) || {};
+  const split = study.split;
+  const gradcam = payload.gradcam;
 
-  content.innerHTML = `
-    <div class="study-head">
-      <div>
-        <h1>${escapeHtml(payload.study_id)}</h1>
-        <div class="meta">${findings.length} findings scored · ${positives} above threshold ·
-          ${payload.elapsed ?? "?"}s inference</div>
-      </div>
-      <div class="meta">click a finding to re-target Grad-CAM</div>
-    </div>
-    ${notes}
-    <div class="grid-2">
-      <div class="card">
-        <h2>Findings</h2>
-        <div id="findingList">${findings.map(findingRow).join("")}</div>
-        <div class="legend">
-          <span><i></i>decision threshold (tuned on validation)</span>
-          <span>● above threshold</span>
-        </div>
-        <div class="seq-block" style="margin-top:18px; border-top:1px solid var(--line-soft); padding-top:14px">
-          <div class="seq-title"><span id="camTitle">Grad-CAM · ${escapeHtml(payload.gradcam ? payload.gradcam.name : "n/a")}</span><span id="camSeq">${escapeHtml(payload.gradcam ? payload.gradcam.sequence : "")}</span></div>
-          <img id="camImage" class="explain-img" alt="grad-cam" src="${payload.gradcam ? "data:image/png;base64," + payload.gradcam.png : ""}" ${payload.gradcam ? "" : 'style="display:none"'} />
-        </div>
-      </div>
-      <div class="card">
-        <h2>Where the model looked</h2>
-        <div id="attentionBlocks">
-          ${images
-            .map(
-              (image) => `
-            <div class="seq-block">
-              <div class="seq-title"><span>${escapeHtml(image.title)}</span><span>attention · top slices</span></div>
-              <img class="explain-img" alt="${escapeHtml(image.title)} attention" src="data:image/png;base64,${image.png}" />
-            </div>`
-            )
-            .join("")}
-        </div>
-      </div>
-    </div>`;
+  main.innerHTML =
+    '<div class="report-head">' +
+      '<div><p class="eyebrow">Study' + (split ? " · " + escapeHtml(split) + " split" : "") + "</p>" +
+      "<h1>" + escapeHtml(payload.study_id) +
+      (split ? '<span class="tag">' + escapeHtml(split) + "</span>" : "") + "</h1></div>" +
+      '<div class="report-side"><dl class="report-meta">' +
+      "<div><dt>Findings</dt><dd>" + findings.length + " scored</dd></div>" +
+      "<div><dt>Above threshold</dt><dd><em>" + positive.length + "</em> of " + findings.length + "</dd></div>" +
+      "<div><dt>Inference</dt><dd>" +
+      (payload.elapsed != null ? Number(payload.elapsed).toFixed(3) + " s" : "—") + "</dd></div>" +
+      "</dl>" +
+      '<div class="report-actions">' +
+      '<button class="ghost" id="copyJson" type="button">Copy JSON</button>' +
+      '<button class="ghost" id="printReport" type="button">Print</button>' +
+      "</div></div></div>" +
+    notes +
+    '<div class="columns">' +
+      '<section class="card">' +
+        '<div class="card-head"><h2 class="card-title">Findings</h2>' +
+        '<span class="card-note">select a row to re-target Grad-CAM</span></div>' +
+        '<div class="group positive"><span>Above threshold</span><span class="rule"></span>' +
+        '<span class="n">' + positive.length + "</span></div>" +
+        '<div class="rows">' +
+        (positive.map(findingRow).join("") || '<div class="list-empty">None above threshold.</div>') +
+        "</div>" +
+        '<div class="group"><span>Below threshold</span><span class="rule"></span>' +
+        '<span class="n">' + negative.length + "</span></div>" +
+        '<div class="rows">' +
+        negative.map((finding, i) => findingRow(finding, positive.length + i)).join("") +
+        "</div>" +
+        '<div class="scale-legend">' +
+        '<span><i class="key-fill"></i> probability</span>' +
+        '<span><i class="key-mark"></i> decision threshold</span>' +
+        '<span><i class="key-dot"></i> above threshold</span>' +
+        "</div>" +
+      "</section>" +
+      '<section class="card">' +
+        '<div class="card-head"><h2 class="card-title">Explainability</h2>' +
+        '<span class="card-note" id="camMeta">' +
+        (gradcam ? escapeHtml(sequenceLabel(gradcam.sequence)) : "") +
+        "</span></div>" +
+        '<div class="figure">' +
+        '<div class="figure-head"><span class="figure-title">Grad-CAM</span>' +
+        '<span class="figure-meta" id="camDetail">' +
+        (gradcam ? camDetailText(gradcam, findings) : "") +
+        "</span></div>" +
+        (gradcam
+          ? '<div class="frame" id="camFrame"><img id="camImage" alt="Grad-CAM for ' + escapeHtml(gradcam.label) +
+            '" src="data:image/png;base64,' + gradcam.png + '" /></div>'
+          : '<div class="cam-empty">No Grad-CAM available for this study.</div>') +
+        "</div>" +
+        images
+          .map(
+            (image) =>
+              '<div class="figure"><div class="figure-head">' +
+              '<span class="figure-title">' + escapeHtml(image.title) + "</span>" +
+              '<span class="figure-meta">slice attention</span></div>' +
+              '<div class="frame"><img alt="' + escapeHtml(image.title) +
+              ' slice attention" src="data:image/png;base64,' + image.png + '" /></div></div>'
+          )
+          .join("") +
+      "</section>" +
+    "</div>";
 
-  content.querySelectorAll(".finding").forEach((node) => {
+  main.querySelectorAll(".row").forEach((node) => {
     node.addEventListener("click", () => retargetGradcam(node.dataset.label));
+  });
+
+  const copy = el("copyJson");
+  if (copy) {
+    copy.addEventListener("click", async () => {
+      const brief = {
+        study_id: payload.study_id,
+        elapsed_seconds: payload.elapsed,
+        findings: findings.map((f) => ({
+          label: f.label, name: f.name, probability: f.probability,
+          threshold: f.threshold, positive: f.positive,
+        })),
+        notes: payload.notes || [],
+      };
+      try {
+        await navigator.clipboard.writeText(JSON.stringify(brief, null, 2));
+        copy.textContent = "Copied";
+        setTimeout(() => { copy.textContent = "Copy JSON"; }, 1400);
+      } catch (error) {
+        copy.textContent = "Copy failed";
+        setTimeout(() => { copy.textContent = "Copy JSON"; }, 1400);
+      }
+    });
+  }
+  const print = el("printReport");
+  if (print) print.addEventListener("click", () => window.print());
+  if (gradcam && gradcam.label) {
+    state.camLabel = gradcam.label;
+    markActiveRow(state.camLabel);
+  }
+}
+
+function sequenceLabel(code) {
+  return String(code || "").replace(/_/g, " ").toUpperCase();
+}
+
+function camDetailText(gradcam, findings) {
+  const match = (findings || []).find((finding) => finding.label === gradcam.label);
+  const probability = gradcam.probability != null ? gradcam.probability : match ? match.probability : null;
+  const p = probability != null ? "p " + Number(probability).toFixed(3) : "";
+  const slice = gradcam.slice != null ? "slice " + gradcam.slice : "";
+  return [p, slice].filter(Boolean).join(" · ");
+}
+
+function markActiveRow(label) {
+  main.querySelectorAll(".row").forEach((node) => {
+    node.setAttribute("aria-pressed", String(node.dataset.label === label));
   });
 }
 
 async function retargetGradcam(label) {
-  const title = el("camTitle");
-  const image = el("camImage");
   if (!state.active) return;
-  title.textContent = "Grad-CAM · loading…";
+  state.camLabel = label;
+  markActiveRow(label);
+  const meta = el("camMeta");
+  const detail = el("camDetail");
+  if (meta) meta.innerHTML = '<span class="spin"></span> ' + escapeHtml(titleCase(label));
+  if (detail) detail.textContent = "computing…";
   try {
     const response = await fetch(
-      `/api/explain/${encodeURIComponent(state.active)}/${encodeURIComponent(label)}`,
+      "/api/explain/" + encodeURIComponent(state.active) + "/" + encodeURIComponent(label),
       { method: "POST" }
     );
     if (!response.ok) throw new Error((await response.json()).detail || response.statusText);
     const payload = await response.json();
-    image.src = "data:image/png;base64," + payload.png;
-    image.style.display = "block";
-    title.textContent = `Grad-CAM · ${payload.label.replace(/_/g, " ")} · p=${payload.probability.toFixed(3)}`;
-    el("camSeq").textContent = `${payload.sequence} · slice ${payload.slice}`;
+    const frame = el("camFrame");
+    if (frame) {
+      frame.innerHTML = '<img id="camImage" alt="Grad-CAM for ' + escapeHtml(payload.label) +
+        '" src="data:image/png;base64,' + payload.png + '" />';
+    }
+    if (meta) meta.textContent = sequenceLabel(payload.sequence);
+    if (detail) detail.textContent = camDetailText(payload, null);
   } catch (error) {
-    title.textContent = `Grad-CAM failed: ${error.message || error}`;
+    if (meta) meta.textContent = "Grad-CAM failed: " + (error.message || error);
+    if (detail) detail.textContent = "";
   }
 }
 
+/* ------------------------------------------------------------------ upload */
 async function upload(file) {
   if (!file) return;
   const token = ++state.request;
   state.active = null;
+  state.camLabel = null;
   renderStudyList();
-  content.innerHTML = skeleton();
+  main.innerHTML = skeleton();
+  const label = el("dropLabel");
+  label.innerHTML = '<span class="spin"></span> scoring ' + escapeHtml(file.name);
   const body = new FormData();
   body.append("file", file);
   try {
@@ -373,10 +772,15 @@ async function upload(file) {
     if (token !== state.request) return;
     renderResult(payload);
   } catch (error) {
-    content.innerHTML = `<div class="notice error">Upload failed: ${escapeHtml(error.message || error)}</div>`;
+    main.innerHTML = '<div class="notice error">' + iconAlert + "<span>Upload failed: " +
+      escapeHtml(error.message || error) + "</span></div>";
+  } finally {
+    label.textContent = "Drop a volume or click";
+    el("file").value = "";
   }
 }
 
+/* ---------------------------------------------------------------- controls */
 el("search").addEventListener("input", (event) => {
   state.filter = event.target.value;
   renderStudyList();
@@ -397,19 +801,31 @@ fileInput.addEventListener("change", () => upload(fileInput.files[0]));
     dropzone.classList.remove("drag");
   })
 );
-dropzone.addEventListener("drop", (event) => {
-  const file = event.dataTransfer.files[0];
-  upload(file);
-});
+dropzone.addEventListener("drop", (event) => upload(event.dataTransfer.files[0]));
 
 document.addEventListener("keydown", (event) => {
-  if (event.target.tagName === "INPUT") return;
+  const typing = event.target.tagName === "INPUT";
+  if (event.key === "/" && !typing) {
+    event.preventDefault();
+    el("search").focus();
+    return;
+  }
+  if (event.key === "Escape" && typing) {
+    el("search").value = "";
+    state.filter = "";
+    renderStudyList();
+    el("search").blur();
+    return;
+  }
+  if (typing) return;
   const items = state.studies;
   const index = items.findIndex((study) => study.study_id === state.active);
   if (event.key === "ArrowDown" && index >= 0 && index < items.length - 1) {
+    event.preventDefault();
     selectStudy(items[index + 1].study_id);
   }
   if (event.key === "ArrowUp" && index > 0) {
+    event.preventDefault();
     selectStudy(items[index - 1].study_id);
   }
 });
