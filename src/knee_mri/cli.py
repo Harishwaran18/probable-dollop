@@ -550,16 +550,27 @@ def cmd_demo(args) -> int:
     result = train(config)
 
     checkpoint = result["checkpoint"]
-    predict_args = argparse.Namespace(
-        checkpoint=checkpoint,
-        input=str(data_dir),
-        out=str(workdir / "submission.csv"),
-        wide=False,
-        cache=str(cache_dir),
-        split="test",
-        thresholds=str(runs_dir / "metrics_val.json"),
-        explain=str(workdir / "explanations"),
-        batch_size=8,
+    # parse through the real predict parser so new flags cannot drift out of sync
+    predict_args = build_parser().parse_args(
+        [
+            "predict",
+            "--checkpoint",
+            str(checkpoint),
+            "--input",
+            str(data_dir),
+            "--out",
+            str(workdir / "submission.csv"),
+            "--cache",
+            str(cache_dir),
+            "--split",
+            "test",
+            "--thresholds",
+            str(runs_dir / "metrics_val.json"),
+            "--explain",
+            str(workdir / "explanations"),
+            "--batch-size",
+            "8",
+        ]
     )
     cmd_predict(predict_args)
 
