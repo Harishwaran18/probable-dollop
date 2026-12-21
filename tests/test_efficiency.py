@@ -215,3 +215,30 @@ def test_stratified_folds_beat_uniform_on_rare_labels():
     for _train, val_rows in KFold(n_splits=5, shuffle=True, random_state=1).split(labels):
         uniform_counts.append(int(labels[val_rows, 0].sum()))
     assert max(counts) - min(counts) <= max(uniform_counts) - min(uniform_counts)
+
+
+def test_fit_loader_to_shm_leaves_a_roomy_host_alone():
+    from knee_mri.device import fit_loader_to_shm
+
+    assert fit_loader_to_shm(614_400, 8, 2, 2, free_bytes=8 * 1024**3) == (2, 2)
+
+
+def test_fit_loader_to_shm_trims_prefetch_first():
+    from knee_mri.device import fit_loader_to_shm
+
+    # 614 KB per study, batch 8, 2 workers: prefetch 2 overflows a 64 MB tmpfs
+    workers, prefetch = fit_loader_to_shm(614_400, 8, 2, 2, free_bytes=64 * 1024**2)
+    assert (workers, prefetch) in {(2, 1), (1, 1), (0, 1)}
+
+
+def test_fit_loader_to_shm_gives_up_workers_when_hopeless():
+    from knee_mri.device import fit_loader_to_shm
+
+    # 7 MB per study (192 px, 16 slices) cannot be shared through 64 MB
+    assert fit_loader_to_shm(7_077_888, 8, 4, 2, free_bytes=64 * 1024**2) == (0, 1)
+
+
+def test_fit_loader_to_shm_keeps_serial_loaders_serial():
+    from knee_mri.device import fit_loader_to_shm
+
+    assert fit_loader_to_shm(7_077_888, 8, 0, 2, free_bytes=64 * 1024**2) == (0, 2)

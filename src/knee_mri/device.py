@@ -136,6 +136,52 @@ def configure_sharing_strategy(min_shm_gb: float = 1.0) -> str | None:
     return None
 
 
+def free_shm_bytes() -> int | None:
+    try:
+        stats = os.statvfs("/dev/shm")
+    except OSError:
+        return None
+    return stats.f_bavail * stats.f_frsize
+
+
+def fit_loader_to_shm(
+    sample_bytes: int,
+    batch_size: int,
+    num_workers: int,
+    prefetch_factor: int,
+    free_bytes: int | None = None,
+    budget: float = 0.5,
+    safety: float = 3.0,
+) -> tuple[int, int]:
+    """Shrink the loader until its shared buffers fit in ``/dev/shm``.
+
+    Workers hand batches to the parent through ``/dev/shm``; a 64 MB tmpfs
+    (the Docker default) overflows on the second or third batch of MRI volumes
+    and the run dies mid-epoch. ``safety`` covers the parent's copy and the
+    objects torch keeps alive until the batch is consumed.
+    """
+    if num_workers <= 0:
+        return 0, max(1, int(prefetch_factor))
+    free = free_shm_bytes() if free_bytes is None else free_bytes
+    if not free:
+        return num_workers, max(1, int(prefetch_factor))
+
+    limit = free * budget
+    workers, prefetch = int(num_workers), max(1, int(prefetch_factor))
+
+    def needed(w: int, p: int) -> float:
+        return w * p * batch_size * sample_bytes * safety
+
+    while needed(workers, prefetch) > limit:
+        if prefetch > 1:
+            prefetch -= 1
+        elif workers > 1:
+            workers -= 1
+        else:
+            return 0, 1
+    return workers, prefetch
+
+
 def channels_last_ok(device: torch.device) -> bool:
     """NHWC layouts pay off on tensor cores; on CPU they are noise."""
     return device.type == "cuda"

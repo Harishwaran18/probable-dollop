@@ -225,7 +225,8 @@ torchrun --standalone --nproc_per_node=2 -m knee_mri train   --config configs/gp
 ```
 
 `scripts/train_gpu.sh` chains doctor, bench and train and switches to `torchrun`
-when `NPROC>1`. A `Dockerfile.gpu` (CUDA 12.4 base) is included. Numbers,
+when `NPROC>1`; `CACHE`, `CONFIG`, `OUT`, `WORKERS`, `EPOCHS` and `BATCH`
+override everything it decides. A `Dockerfile.gpu` (CUDA 12.4 base) is included. Numbers,
 memory budgets and the knobs that matter are in
 [docs/SCALING.md](docs/SCALING.md); the NVIDIA stack (TF32, cuDNN, TensorRT,
 ONNX export) and why there is no TensorFlow fork are in

@@ -175,6 +175,7 @@ def train(
             mmap=config.data.mmap,
         )
         val_dataset = KneeStudyDataset(config.data.cache_dir, val_index, train=False)
+        data_shape = tuple(val_dataset[0]["image"].shape)
 
         train_sampler = None
         if context.enabled:
@@ -391,6 +392,7 @@ def train(
                                 "backbone": config.model.backbone,
                             },
                             "config": config.to_dict(),
+                            "data_shape": list(data_shape),
                             "labels": list(LABELS),
                             "epoch": epoch,
                             "val_macro_auc": float(val_auc),

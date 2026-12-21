@@ -118,11 +118,19 @@ model copy and one extra validation pass per epoch.
 
 ### Containers and `/dev/shm`
 
-Docker gives `/dev/shm` 64 MB by default, which one batch of volumes can fill.
-`make_loader` detects a small tmpfs and switches to the file-system sharing
-strategy, but the real fix is to give the container more memory:
-`docker run --shm-size=8g ...`. If you still see
-`unable to allocate shared memory`, lower `train.batch_size` or set
+Docker gives `/dev/shm` 64 MB by default, and worker processes hand every batch
+to the parent through it. `make_loader` handles this in two steps: it switches
+to the file-system sharing strategy, then estimates the bytes a prefetch window
+needs and shrinks it - first the prefetch factor, then the worker count, then
+workers altogether - logging what it did:
+
+```
+WARNING | /dev/shm too small for 2 workers at prefetch 2: using 1 workers, prefetch 1
+```
+
+That keeps a run alive on a stock container, at some throughput cost. The real
+fix is to give the container memory: `docker run --shm-size=8g ...`. If you
+still see `unable to allocate shared memory`, lower `train.batch_size` or set
 `KNEE_MRI_SHARING_STRATEGY=file_descriptor`.
 
 ## Multiple GPUs

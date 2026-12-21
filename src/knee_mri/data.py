@@ -11,9 +11,13 @@ import torch
 import torch.nn.functional as F
 from torch.utils.data import DataLoader, Dataset
 
-from knee_mri.device import configure_sharing_strategy, loader_kwargs
+from knee_mri.device import configure_sharing_strategy, fit_loader_to_shm, loader_kwargs
 from knee_mri.labels import LABELS, NUM_LABELS
 from knee_mri.preprocess import cache_path, load_prepared
+from knee_mri.utils import get_logger
+
+LOGGER = get_logger(__name__)
+_SHM_WARNINGS: set[tuple[int, int, int, int]] = set()
 
 
 class KneeStudyDataset(Dataset):
@@ -144,6 +148,14 @@ def split_index(index: pd.DataFrame, split: str | None) -> pd.DataFrame:
     return subset.reset_index(drop=True)
 
 
+def _sample_bytes(dataset: KneeStudyDataset) -> int:
+    """Float32 bytes of one study's volume, the unit ``/dev/shm`` is spent in."""
+    try:
+        return int(dataset[0]["image"].numel() * 4)
+    except (IndexError, KeyError, RuntimeError):
+        return 0
+
+
 def make_loader(
     dataset: KneeStudyDataset,
     batch_size: int,
@@ -159,6 +171,27 @@ def make_loader(
     kwargs = loader_kwargs(device, num_workers, prefetch_factor)
     if kwargs["num_workers"] > 0:
         configure_sharing_strategy()
+        workers, prefetch = fit_loader_to_shm(
+            _sample_bytes(dataset), batch_size, kwargs["num_workers"], kwargs["prefetch_factor"]
+        )
+        if workers != kwargs["num_workers"] or prefetch != kwargs["prefetch_factor"]:
+            key = (batch_size, kwargs["num_workers"], workers, prefetch)
+            if key not in _SHM_WARNINGS:
+                _SHM_WARNINGS.add(key)
+                LOGGER.warning(
+                    "/dev/shm too small for %d workers at prefetch %d: using %d workers, "
+                    "prefetch %d",
+                    kwargs["num_workers"],
+                    kwargs["prefetch_factor"],
+                    workers,
+                    prefetch,
+                )
+        if workers > 0:
+            kwargs["num_workers"] = workers
+            kwargs["prefetch_factor"] = prefetch
+        else:
+            LOGGER.warning("/dev/shm too small for worker processes: loading in the main process")
+            kwargs = {"num_workers": 0, "pin_memory": device.type == "cuda"}
     return DataLoader(
         dataset,
         batch_size=batch_size,

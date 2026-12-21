@@ -33,10 +33,15 @@ class _GraphModule(nn.Module):
 
 
 def _shapes(checkpoint: dict, image_size: int | None, num_slices: int | None):
-    data = (checkpoint.get("config") or {}).get("data", {})
-    image_size = int(image_size or data.get("image_size", 64))
-    num_slices = int(num_slices or data.get("num_slices", 16))
-    return image_size, num_slices
+    """Shapes the model was trained on, which the cache decides, not the config."""
+    recorded = checkpoint.get("data_shape")
+    if recorded and len(recorded) == 4:
+        default_slices, default_size = int(recorded[1]), int(recorded[2])
+    else:
+        data = (checkpoint.get("config") or {}).get("data", {})
+        default_slices = int(data.get("num_slices", 16))
+        default_size = int(data.get("image_size", 64))
+    return int(image_size or default_size), int(num_slices or default_slices)
 
 
 def checkpoint_shapes(
